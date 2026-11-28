@@ -808,7 +808,7 @@ class Body:
                     pass
                 return False
             self._stop()
-            args = [command, '--raw', '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=60ms']
+            args = [command, '--raw', '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=250ms']
             if self.sink:
                 args.extend(['--target', self.sink])
             player = self.player = subprocess.Popen([*args, '-'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

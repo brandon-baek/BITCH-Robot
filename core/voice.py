@@ -789,7 +789,7 @@ class Shaper:
         return np.tanh(signal * self.gain * 1.1) / 1.1   # a soft ceiling instead of normalizing the whole line
 
 
-BUFFER = .2    # seconds of a live reply generated before it starts playing (no stalls measured at this size)
+BUFFER = .55   # seconds of a live reply buffered before playback starts (prevents Pi Wi-Fi / TTS underruns)
 BREATH = .16   # silence between sentences, like a breath
 
 
