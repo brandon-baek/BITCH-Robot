@@ -536,22 +536,38 @@ class Body:
         if not self.audio:
             self.audio_label = 'No playback program'
             return
-        target = os.environ.get('BITCH_PI_SPEAKER', 'JBL Flip 3')
-        if target == 'default':
+        explicit = os.environ.get('BITCH_PI_SPEAKER')
+        if explicit == 'default':
             self.sink, self.audio_label = '', 'Pi default output'
             return
         try:
             graph = subprocess.run(['pw-dump'], capture_output=True, timeout=1.5, check=True)
+            sinks = []
             for node in json.loads(graph.stdout):
                 props = (node.get('info') or {}).get('props') or {}
-                if props.get('media.class') == 'Audio/Sink' and target.casefold() in (
-                        props.get('node.description', '') + ' ' + props.get('node.name', '')).casefold():
-                    self.sink = props['node.name']
-                    self.audio_label = props.get('node.description', target)
-                    return
+                if props.get('media.class') == 'Audio/Sink' and props.get('node.name'):
+                    desc = props.get('node.description', '')
+                    name = props['node.name']
+                    sinks.append((name, desc or name))
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-            pass
-        self.sink, self.audio_label = None, target + ' disconnected'
+            sinks = []
+        if explicit:
+            for name, desc in sinks:
+                if explicit.casefold() in f'{desc} {name}'.casefold():
+                    self.sink, self.audio_label = name, desc
+                    return
+            self.sink, self.audio_label = None, explicit + ' disconnected'
+            return
+        # Auto-select: prefer JBL Flip 3 if connected, otherwise Pi 3.5mm headphone/analog jack, then any sink.
+        for pattern in ('jbl flip 3', 'headphone', 'bcm2835', 'analog', 'built-in'):
+            for name, desc in sinks:
+                if pattern in f'{desc} {name}'.casefold():
+                    self.sink, self.audio_label = name, desc
+                    return
+        if sinks:
+            self.sink, self.audio_label = sinks[0]
+            return
+        self.sink, self.audio_label = None, 'No Pi speaker connected'
 
     def keepalive(self, volume):
         with self.lock:
