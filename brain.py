@@ -594,7 +594,7 @@ class Body:
                 process = None
             if volume and sink is not None and not process:
                 try:
-                    args = [command, '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=100ms']
+                    args = [command, '--raw', '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=100ms']
                     if sink:
                         args.extend(['--target', sink])
                     process = subprocess.Popen([*args, '-'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -808,7 +808,7 @@ class Body:
                     pass
                 return False
             self._stop()
-            args = [command, '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=60ms']
+            args = [command, '--raw', '--playback', '--rate=24000', '--channels=1', '--format=s16', '--latency=60ms']
             if self.sink:
                 args.extend(['--target', self.sink])
             player = self.player = subprocess.Popen([*args, '-'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
