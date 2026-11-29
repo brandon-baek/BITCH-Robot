@@ -268,5 +268,24 @@ def main():
                 pass
 
 
+def say(text):
+    """Try the voice by itself:  python3 ~/pi_voice.py say "Hello there"  (plays it and saves ~/voice_test.wav)"""
+    import subprocess
+    voice = Voice()
+    print(f'Speaking with {voice.name}')
+    t = time.time()
+    data = voice.pcm(text)
+    print(f'Made {len(data) / 48000:.1f} s of speech in {time.time() - t:.2f} s')
+    out = os.path.expanduser('~/voice_test.wav')
+    with wave.open(out, 'wb') as w:
+        w.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
+        w.writeframes(data)
+    subprocess.run(['pw-play', out])
+
+
 if __name__ == '__main__':
-    main()
+    import sys
+    if len(sys.argv) > 2 and sys.argv[1] == 'say':
+        say(' '.join(sys.argv[2:]))
+    else:
+        main()
