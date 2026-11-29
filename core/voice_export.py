@@ -15,6 +15,7 @@ import random
 import shutil
 import sys
 import urllib.parse
+import urllib.error
 import urllib.request
 import wave
 
@@ -60,12 +61,22 @@ def cache():
     if not host or not key:
         sys.exit('Pair the Pi in the BITCH app first.')
     lines = COMMON + [t for k, t in voice.RECORDED.items() if '{}' not in t]
+    failed = []
     for i, text in enumerate(lines, 1):
         data = wav_bytes(spoken(text))
         url = f'http://{address(host)[0]}:{address(host)[1]}/voicecache?' + urllib.parse.urlencode({'text': text})
         req = urllib.request.Request(url, data, {'Authorization': 'Bearer ' + key, 'Content-Type': 'audio/wav'})
-        urllib.request.urlopen(req, timeout=20).read()
-        print(f'{i}/{len(lines)}  {text}')
+        try:
+            urllib.request.urlopen(req, timeout=20).read()
+            print(f'{i}/{len(lines)}  {text}')
+        except urllib.error.HTTPError as error:
+            print(f'{i}/{len(lines)}  {text}   (the Pi refused it: {error.read().decode(errors="replace")[:120]})')
+            failed.append(text)
+        except OSError as error:
+            print(f'{i}/{len(lines)}  {text}   (could not reach the Pi: {error})')
+            failed.append(text)
+    if failed:
+        print(f'\n{len(failed)} lines did not save. Send Claude the reasons above.')
     print('Saved on the Pi. These lines will sound exactly like BITCH even when the Mac is off.')
 
 
