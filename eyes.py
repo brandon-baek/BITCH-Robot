@@ -32,6 +32,26 @@ FRONT = _model('haarcascade_frontalface_default.xml')
 SIDE = _model('haarcascade_profileface.xml')      # faces turned to the side
 SMALL = 2                                         # find faces on a half-size picture: about 4x faster
 
+# YuNet: a small neural face finder (the same one the Mac uses). Far steadier than the old cascades,
+# and it still finds faces turned partly away or tilted. The model file ships in the repo.
+YUNET_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mac', 'face_detection_yunet_2023mar.onnx')
+YUNET = None
+if hasattr(cv2, 'FaceDetectorYN') and os.path.exists(YUNET_FILE):
+    YUNET = cv2.FaceDetectorYN.create(YUNET_FILE, '', (W // SMALL, H // SMALL), 0.6, 0.3, 20)
+
+
+def find_faces(small):
+    if YUNET is not None:
+        _, found = YUNET.detect(small)
+        return [] if found is None else [tuple(int(v) for v in f[:4]) for f in found]
+    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+    faces = list(FRONT.detectMultiScale(gray, 1.15, 5, minSize=(20, 20)))
+    if not faces and SIDE is not None:        # turned away? try a face in profile, both ways
+        faces = list(SIDE.detectMultiScale(gray, 1.15, 7, minSize=(24, 24)))
+        flipped = SIDE.detectMultiScale(cv2.flip(gray, 1), 1.15, 7, minSize=(24, 24))
+        faces += [(gray.shape[1] - x - w, y, w, h) for x, y, w, h in flipped]
+    return faces
+
 
 FACE_AT_1M = 100        # face width in pixels about 1 m away
 LEAN_MAX = 0.35         # brain.py allows up to 0.5
@@ -111,7 +131,8 @@ def main():
         cv2.imwrite(os.path.expanduser('~/eyes.jpg'), frame)
         print('Saved ~/eyes.jpg')
         return
-    if FRONT is None:
+    print('Face finder:', 'YuNet' if YUNET is not None else 'basic cascades')
+    if FRONT is None and YUNET is None:
         sys.exit('Face model not found. Run: sudo apt install -y opencv-data')
     try:   # short exposures, so a moving face isn't a blur (picture gets a little grainier in a dark room)
         cam.set_controls({'AeExposureMode': 1})
@@ -129,12 +150,7 @@ def main():
             frame = cam.capture_array()
             if FLIP:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
-            gray = cv2.equalizeHist(cv2.cvtColor(cv2.resize(frame, (W // SMALL, H // SMALL)), cv2.COLOR_BGR2GRAY))
-            faces = list(FRONT.detectMultiScale(gray, 1.15, 5, minSize=(20, 20)))
-            if not faces and SIDE is not None:        # turned away? try a face in profile, both ways
-                faces = list(SIDE.detectMultiScale(gray, 1.15, 7, minSize=(24, 24)))
-                flipped = SIDE.detectMultiScale(cv2.flip(gray, 1), 1.15, 7, minSize=(24, 24))
-                faces += [(gray.shape[1] - x - w, y, w, h) for x, y, w, h in flipped]
+            faces = find_faces(cv2.resize(frame, (W // SMALL, H // SMALL)))
             faces = [tuple(int(v) * SMALL for v in f) for f in faces]
             if len(faces) == 0:
                 publish(frame, [], None)
