@@ -1102,7 +1102,7 @@ class WakeTests(unittest.TestCase):
             brain.history_owner[('desk', None)] = owner
             brain.history_at[('desk', None)] = 0.
             summary = json.dumps({'summary': 'Memory fixture has an exam on Thursday about solid state transformers.',
-                                  'facts': [], 'debates': [], 'people': [], 'schedules': [],
+                                  'memorable': True, 'facts': [], 'debates': [], 'people': [], 'schedules': [],
                                   'status': {'quote': '', 'text': '', 'hours': 0}})
             with patch('core.brain.llm.chat', return_value=summary) as model:
                 brain.reflect(now=1000.)
@@ -1537,6 +1537,18 @@ class MotionTests(unittest.TestCase):
             for row in memory.everything():
                 if row['about'] == owner:
                     memory.delete(row['id'])
+
+    def test_small_talk_and_commands_leave_no_diary_entry(self):
+        owner = 'SmallTalkFixture'
+        transcript = ('Them: Hey what is the weather today in La Crescenta\n'
+                      'BITCH: Sunny, 72.\n'
+                      'Them: Cool, set a timer for ten minutes and do a little dance for me')
+        payload = json.dumps({
+            'summary': 'SmallTalkFixture asked about the weather and set a ten minute timer.',
+            'memorable': False, 'facts': [], 'debates': [], 'people': [],
+            'status': {'quote': '', 'text': '', 'hours': 0}, 'schedules': []})
+        memory.consolidate_conversation(owner, transcript, chat_fn=lambda *a, **k: payload)
+        self.assertEqual(memory.episodes(owner), [])
 
     def test_memory_only_keeps_what_the_person_actually_said(self):
         owner = 'GroundingFixture'

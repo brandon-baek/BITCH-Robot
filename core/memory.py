@@ -521,6 +521,7 @@ CONSOLIDATE_SCHEMA = {
     'type': 'object',
     'properties': {
         'summary': {'type': 'string', 'maxLength': 280},
+        'memorable': {'type': 'boolean'},
         'facts': {'type': 'array', 'maxItems': 3, 'items': {
             'type': 'object', 'properties': {'quote': _QUOTE, 'fact': {'type': 'string', 'maxLength': 140}},
             'required': ['quote', 'fact'], 'additionalProperties': False}},
@@ -550,7 +551,7 @@ CONSOLIDATE_SCHEMA = {
             },
             'required': ['quote', 'title', 'hour', 'minute', 'days', 'kind'], 'additionalProperties': False}},
     },
-    'required': ['summary', 'facts', 'debates', 'people', 'status', 'schedules'],
+    'required': ['summary', 'memorable', 'facts', 'debates', 'people', 'status', 'schedules'],
     'additionalProperties': False,
 }
 # Lines that look like facts but are really about BITCH, the conversation itself, or the model talking.
@@ -630,6 +631,10 @@ def consolidate_conversation(owner, transcript, *, replace_episode=None, chat_fn
             f'- summary: one or two plain past-tense sentences about what {owner} talked about or did, naming them as '
             f'{owner}. Only what {owner} said or did, never what BITCH said or claimed. Treat sarcasm as sarcasm. '
             'Never call them "the user", and never say they met or introduced themselves unless they literally did.\n'
+            f'- memorable: true only if a friend would still remember this conversation a week later: news about {owner}\'s '
+            'life, a plan or decision, how they feel about something, a story they told. false for small talk, greetings, '
+            'quick questions and lookups (weather, time, facts), commands to BITCH (timers, music, dances), testing '
+            'BITCH, or talk about its hardware, code or settings. Most conversations are false.\n'
             f'- facts: lasting things {owner} clearly said about themselves: preferences, projects, goals, people in their '
             'life, things they ordered or own, plans with a date. Most conversations have NONE: return an empty list '
             'rather than guessing. Never save jokes, sarcasm, hypotheticals, questions, things BITCH said, or anything '
@@ -655,7 +660,8 @@ def consolidate_conversation(owner, transcript, *, replace_episode=None, chat_fn
     # The summary has to be about what THEY said: its content words must come from their lines, not BITCH's.
     content = keywords(summary) - _NARRATION - keywords(owner)
     supported = keywords(' '.join(their_lines))
-    if summary and not _JUNK.search(summary) and len(content - supported) <= max(1, len(content) // 5):
+    if (data.get('memorable') is True and summary and not _JUNK.search(summary)
+            and len(content - supported) <= max(1, len(content) // 5)):
         episode_id = add_episode(owner, summary, replace_episode)
     else:
         episode_id = replace_episode
@@ -756,7 +762,7 @@ def clean(owner=None, *, chat_fn=None, review=True):
         gone = {item['id'] for item in removed}
         for who in sorted(o for o in owners if o):
             facts = [(row[0], row[3]) for row in rows
-                     if row[2] == who and row[1] in ('fact', 'debate') and row[0] not in gone]
+                     if row[2] == who and row[1] in ('fact', 'debate', 'episode') and row[0] not in gone]
             if len(facts) < 2:
                 continue
             listing = '\n'.join(f'{row_id}: {text}' for row_id, text in facts[:60])
@@ -766,7 +772,9 @@ def clean(owner=None, *, chat_fn=None, review=True):
                         f'These are notes a desk robot keeps about {who}, newest first. List only the ids to DROP: '
                         'exact or near duplicates (drop the older one, which has the smaller id), notes contradicted by a '
                         f'newer note, notes that are about the robot or the conversation rather than {who}, notes that '
-                        'are not lasting facts, and nonsense. Keep everything else. When unsure, keep it.')},
+                        'are not lasting facts, and nonsense. Also drop conversation summaries that were only small talk, '
+                        'a quick question or lookup, a command to the robot (timers, music, dances), testing the robot, '
+                        'or talk about its hardware or code. Keep everything else. When unsure, keep it.')},
                     {'role': 'user', 'content': listing},
                 ], max_tokens=300, schema=REVIEW_SCHEMA, temperature=0))
             except (OSError, ValueError, KeyError, TypeError):
