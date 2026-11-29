@@ -24,18 +24,27 @@ def card():
 
 
 def delay(a, b):
-    """GCC-PHAT: how many samples b lags a."""
+    """GCC-PHAT on the speech band: how many samples b lags a, and how sure (0..1)."""
     n = 2 * len(a)
     X = np.fft.rfft(a, n) * np.conj(np.fft.rfft(b, n))
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    X[(f < 300) | (f > 5000)] = 0            # drop hum and hiss, which line up at zero lag
     cc = np.fft.irfft(X / (np.abs(X) + 1e-12), n)
     cc = np.concatenate((cc[-MAX_LAG:], cc[:MAX_LAG + 1]))
     i = int(np.argmax(cc))
-    return i - MAX_LAG, cc[i]
+    return i - MAX_LAG, cc[i] / (np.abs(cc).mean() * 8 + 1e-12)
 
 
-def bar(angle):
-    pos = int((angle + 90) / 180 * 40)
-    return 'A ' + ''.join('#' if i == pos else '-' for i in range(41)) + ' B'
+def show(angle, n):
+    pos = int((angle + 90) / 180 * 20)
+    line = ''.join('●' if i == pos else '·' for i in range(21))
+    if abs(angle) < 15:
+        word = 'AHEAD'
+    elif angle < 0:
+        word = 'MIC A side' + (' (far)' if angle < -60 else '')
+    else:
+        word = 'MIC B side' + (' (far)' if angle > 60 else '')
+    print(f'A  {line}  B    {angle:+4.0f}°   {word}   ({n} readings)')
 
 
 def main():
@@ -43,7 +52,7 @@ def main():
     cmd = ['arecord', '-q', '-D', f'plughw:{c}', '-c', '2', '-r', str(RATE), '-f', 'S32_LE', '-t', 'raw']
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     print(f'Listening (mics {SPACING*100:.0f} cm apart). Talk or clap from different sides. Ctrl+C to stop.')
-    noise = None
+    noise, burst = None, []
     try:
         while True:
             raw = p.stdout.read(CHUNK * 8)
@@ -52,14 +61,20 @@ def main():
             x = np.frombuffer(raw, dtype='<i4').astype(np.float64).reshape(-1, 2)
             x -= x.mean(axis=0)
             level = np.sqrt((x ** 2).mean())
-            noise = level if noise is None else min(noise * 1.01, level) if level < noise * 3 else noise
-            if level < max(noise * 3, 1e6):
-                continue                      # too quiet to judge
-            lag, conf = delay(x[:, 0], x[:, 1])
-            s = np.clip(lag / RATE * SOUND / SPACING, -1, 1)
-            angle = float(np.degrees(np.arcsin(s)))
-            side = 'ahead' if abs(angle) < 10 else ('toward A' if angle < 0 else 'toward B')
-            print(f'{bar(angle)}  {angle:+4.0f}°  {side}')
+            if noise is None or level < noise:
+                noise = level
+            else:
+                noise *= 1.002                    # the quiet floor drifts up slowly
+            if level > max(noise * 4, 1e6):
+                lag, conf = delay(x[:, 0], x[:, 1])
+                if conf > 0.7:                    # a clear peak, not a guess
+                    burst.append(lag)
+                continue
+            if burst:                             # the sound just ended: one answer for it
+                lag = float(np.median(burst))
+                s = np.clip(lag / RATE * SOUND / SPACING, -1, 1)
+                show(float(np.degrees(np.arcsin(s))), len(burst))
+                burst = []
     except KeyboardInterrupt:
         pass
     finally:
