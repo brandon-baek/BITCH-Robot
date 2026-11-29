@@ -30,7 +30,7 @@ from actor import Actor
 
 PORT = 8765
 BASE = 0.9    # the Actor's full base range, about 80 degrees each way
-NECK = (-0.88, -0.43)
+NECK = (-1.0, -0.43)   # -1.0 is the Actor's lowest neck: room to look down at the desk
 REST = (0, -0.8, -0.8, 0)
 # Each entry sets a target at a beat onset. Offsets are relative to calibrated
 # gaze. Actor carries momentum across beats and across interruptions.

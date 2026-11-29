@@ -17,8 +17,7 @@ from picamera2 import Picamera2
 W, H = 640, 480
 FOV_X, FOV_Y = 54.0, 41.0            # OV5647 field of view, degrees
 DEG_BASE, DEG_NECK = 90.0, 45.0      # degrees per desk.py unit (base, neck)
-BASE_MAX, NECK_RANGE = 0.9, (-0.88, -0.43)
-GAIN = 0.85                          # how much of the error to fix per step (lower = calmer)
+BASE_MAX, NECK_RANGE = 0.9, (-1.0, -0.43)
 FLIP = True                          # camera mounted upside down
 
 def _model(name):
@@ -128,6 +127,62 @@ def look(base, neck, lean=0.0):
         return base, neck
 
 
+class Tracker:
+    """Keeps the face's direction in the room (not just in the picture), with a velocity, so BITCH
+    aims a little ahead of a moving face and keeps going the same way for a moment when it loses it."""
+    LEAD = 0.25          # aim this many seconds ahead (covers camera and motor delay)
+    COAST = 1.2          # after losing the face, keep following its motion this long
+    HOLD = 6.0           # then hold the gaze this long before giving up
+
+    def __init__(self):
+        self.base, self.neck, self.lean = 0.0, -0.6, 0.0
+        self.body = [0.0, self.neck * DEG_NECK]      # where the head really points (lags the command)
+        self.yaw = self.pitch = None                 # face direction in the room, degrees
+        self.vyaw = self.vpitch = 0.0
+        self.t = self.seen_at = 0.0
+        self.dist_lean = 0.0
+
+    def _body(self, now):
+        dt = min(0.3, now - self.t) if self.t else 0.0
+        k = 1 - math.exp(-dt / 0.22)                 # the motors catch up in about a fifth of a second
+        self.body[0] += (self.base * DEG_BASE - self.body[0]) * k
+        self.body[1] += (self.neck * DEG_NECK - self.body[1]) * k
+        return dt
+
+    def saw(self, now, ax, ay, width):
+        dt = self._body(now)
+        yaw, pitch = self.body[0] - ax, self.body[1] - ay     # base +left, neck +up
+        if self.yaw is not None and 0 < dt < 0.5:
+            vy, vp = (yaw - self.yaw) / dt, (pitch - self.pitch) / dt
+            self.vyaw += (max(-150, min(150, vy)) - self.vyaw) * 0.35
+            self.vpitch += (max(-100, min(100, vp)) - self.vpitch) * 0.35
+        self.yaw, self.pitch, self.t, self.seen_at = yaw, pitch, now, now
+        self.dist_lean += (lean_for(width) - self.dist_lean) * 0.2
+        self._aim(yaw + self.vyaw * self.LEAD, pitch + self.vpitch * self.LEAD)
+
+    def lost(self, now):
+        """Returns True while it should keep moving or holding."""
+        if self.yaw is None or now - self.seen_at > self.HOLD:
+            return False
+        dt = self._body(now)
+        self.t = now
+        if now - self.seen_at < self.COAST:            # keep going the way the face was moving, slowing down
+            self.yaw += self.vyaw * dt
+            self.pitch += self.vpitch * dt
+            self.vyaw *= 0.9
+            self.vpitch *= 0.9
+            self._aim(self.yaw, self.pitch)
+        return True
+
+    def _aim(self, yaw, pitch):
+        self.base = max(-BASE_MAX, min(BASE_MAX, yaw / DEG_BASE))
+        want = pitch / DEG_NECK
+        self.neck = max(NECK_RANGE[0], min(NECK_RANGE[1], want))
+        # The neck can't look far down on its own, so lean the whole body forward for the rest.
+        down_extra = max(0.0, NECK_RANGE[0] - want) * 0.8
+        self.lean = max(-LEAN_MAX, min(0.5, self.dist_lean + down_extra))
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'watch'
     cam = Picamera2()
@@ -148,9 +203,9 @@ def main():
         cam.set_controls({'AeExposureMode': 1})
     except Exception:
         pass
-    base, neck, lean, last_face = 0.0, -0.6, 0.0, 0.0
+    track = Tracker()
     if mode == 'follow':
-        base, neck = look(base, neck)
+        look(track.base, track.neck)
     server = ThreadingHTTPServer(('0.0.0.0', 8090), Live)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print('Looking for faces. Live view: http://raspberrypi.local:8090   Ctrl+C to stop.')
@@ -158,6 +213,7 @@ def main():
     try:
         while True:
             frame = cam.capture_array()
+            now = time.time()
             if FLIP:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
             faces = find_faces(cv2.resize(frame, (W // SMALL, H // SMALL)))
@@ -165,28 +221,22 @@ def main():
             if len(faces) == 0:
                 publish(frame, [], None)
                 if seen:
-                    print('  lost the face (holding the gaze)')
+                    print('  lost the face: following where it was heading')
                 seen = 0
-                if mode == 'follow' and time.time() - last_face < 6:
-                    look(base, neck, lean)          # hold the gaze for a moment instead of giving up
+                if mode == 'follow' and track.lost(now):
+                    look(track.base, track.neck, track.lean)
                 continue
-            last_face = time.time()
             chosen = max(faces, key=lambda f: f[2] * f[3])        # the closest face
             publish(frame, faces, chosen)
             x, y, w, h = chosen
-            dx = (x + w / 2) / W - 0.5                         # -0.5 left .. +0.5 right of the picture
-            dy = (y + h / 2) / H - 0.5                         # -0.5 top .. +0.5 bottom
-            ax, ay = dx * FOV_X, dy * FOV_Y                    # degrees off center
+            ax = ((x + w / 2) / W - 0.5) * FOV_X                 # degrees right of the picture's center
+            ay = ((y + h / 2) / H - 0.5) * FOV_Y                 # degrees below it
             seen += 1
             side = 'centered' if abs(ax) < 4 else ('to its right' if ax > 0 else 'to its left')
-            print(f'face {side:12s}  {ax:+5.1f}° across  {ay:+5.1f}° down   ({len(faces)} face{"s" * (len(faces) > 1)})')
+            print(f'face {side:12s}  {ax:+5.1f}° across  {ay:+5.1f}° down   moving {track.vyaw:+4.0f}°/s')
             if mode == 'follow':
-                if abs(ax) > 3:   # a face right of center means turn right: a lower base value
-                    base = max(-BASE_MAX, min(BASE_MAX, base - GAIN * ax / DEG_BASE))
-                if abs(ay) > 3:   # a face low in the picture means look down: a lower neck value
-                    neck = max(NECK_RANGE[0], min(NECK_RANGE[1], neck - GAIN * ay / DEG_NECK))
-                lean += (lean_for(w) - lean) * 0.2           # ease into the new distance
-                base, neck = look(base, neck, lean)
+                track.saw(now, ax, ay, w)
+                look(track.base, track.neck, track.lean)
     except KeyboardInterrupt:
         pass
     finally:
