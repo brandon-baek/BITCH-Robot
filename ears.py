@@ -2,7 +2,7 @@
 
     python3 ~/ears.py 35          # mic spacing in cm (default 15)
     python3 ~/ears.py 35 40       # also: how much louder than the room a sound must be (default 30)
-    python3 ~/ears.py 35 center   # clap 5 times straight ahead to fix a lean; saved for next time
+    python3 ~/ears.py 35 center   # 3-step clap calibration (ahead, far A side, far B side); saved for next time
     python3 ~/ears.py 35 turn     # BITCH turns toward each sound (needs the brain service running)
 
 Mic A (L/R to GND) is the left channel, mic B (L/R to 3.3V) the right.
@@ -14,16 +14,20 @@ import json, os, subprocess, sys, time, urllib.request, numpy as np
 RATE, CHUNK = 48000, 1024                 # about 21 ms per reading, short enough to catch one clap
 SPACING = float(sys.argv[1]) / 100 if len(sys.argv) > 1 else 0.15
 SOUND = 343.0
-MAX_LAG = int(SPACING / SOUND * RATE) + 1
+MAX_LAG = int(SPACING * 1.4 / SOUND * RATE) + 1   # room for a spacing guess that is a bit short
 CENTER = 'center' in sys.argv[2:]
 TURN = 'turn' in sys.argv[2:]
 _nums = [a for a in sys.argv[2:] if a.replace('.', '', 1).isdigit()]
 LOUD = float(_nums[0]) if _nums else 30   # how much louder than the quiet room
 SAVE = os.path.expanduser('~/.bitch-pi/ears.json')
 try:
-    OFFSET = json.load(open(SAVE)).get('offset', 0.0)     # samples; makes "straight ahead" read 0
+    CAL = json.load(open(SAVE))                        # offset: lag straight ahead; reach_a/reach_b: lag at each side
 except (OSError, ValueError):
-    OFFSET = 0.0
+    CAL = {}
+OFFSET = CAL.get('offset', 0.0)
+STEPS = [('ahead', 'Stand straight in front of BITCH and clap 5 times, a second apart.'),
+         ('a', 'Now go all the way to the MIC A side, in line with both mics, and clap 5 times.'),
+         ('b', 'Now go all the way to the MIC B side, in line with both mics, and clap 5 times.')]
 LONG = 15                                                  # a long sound reports every ~0.3 s
 
 
@@ -94,13 +98,31 @@ def report(burst, peak, centers):
     lag = float(np.median(burst))
     if CENTER:
         centers.append(lag)
-        print(f'  clap {len(centers)}: {lag:+.0f} samples off center')
-        if len(centers) == 5:
-            off = float(np.median(centers))
+        step = len(centers) // 5 if len(centers) % 5 else len(centers) // 5 - 1
+        print(f'  clap {(len(centers) - 1) % 5 + 1}: {lag:+.0f}')
+        if len(centers) % 5 == 0:
+            if step + 1 < len(STEPS):
+                print(STEPS[step + 1][1])
+                return
+            ahead, a, b = (float(np.median(centers[i * 5:i * 5 + 5])) for i in range(3))
+            reach_a, reach_b = ahead - a, b - ahead
+            if reach_a < 3 or reach_b < 3:
+                print('The side claps did not come out on their own sides. Check you went A then B, and try again.')
+                raise KeyboardInterrupt
             os.makedirs(os.path.dirname(SAVE), exist_ok=True)
-            json.dump({'offset': off}, open(SAVE, 'w'))
-            print(f'Saved. Straight ahead was {off:+.0f} samples off; that is corrected from now on.')
+            json.dump({'offset': ahead, 'reach_a': reach_a, 'reach_b': reach_b}, open(SAVE, 'w'))
+            spacing_cm = (reach_a + reach_b) / 2 / RATE * SOUND * 100
+            print(f'Saved. Ahead was {ahead:+.0f} off; the sides reach {reach_a:.0f} and {reach_b:.0f}.')
+            print(f'That means your mics are about {spacing_cm:.0f} cm apart (as sound sees it).')
             raise KeyboardInterrupt
+        return
+    rel = lag - OFFSET
+    if 'reach_a' in CAL:                    # measured: each side's full reach is 90 degrees
+        s = np.clip(rel / (CAL['reach_a'] if rel < 0 else CAL['reach_b']), -1, 1)
+        angle = float(np.degrees(np.arcsin(s)))
+        show(angle, len(burst), peak)
+        if TURN:
+            turn_to(angle)
         return
     s = np.clip((lag - OFFSET) / RATE * SOUND / SPACING, -1, 1)
     angle = float(np.degrees(np.arcsin(s)))
@@ -116,7 +138,8 @@ def main():
     print(f'Listening (mics {SPACING*100:.0f} cm apart). Talk or clap from different sides. Ctrl+C to stop.')
     noise, burst, bg, peak, centers = None, [], None, 0, []
     if CENTER:
-        print('Centering: stand straight in front of the robot and clap 5 times, a second apart.')
+        print('Calibrating in 3 steps. Wait 3 seconds in silence first.')
+        print(STEPS[0][1])
     try:
         while True:
             raw = p.stdout.read(CHUNK * 8)
