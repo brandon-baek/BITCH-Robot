@@ -84,6 +84,9 @@ def cache():
 def sentences(count):
     """Varied lines in BITCH's style, for training. Written by the local model; a few fixed ones if it's away."""
     from . import llm
+    print('Starting the local model to write the lines (a minute or two)...')
+    if not llm.start_server(wait=300):
+        sys.exit('The local model would not start. Is BITCH in deep sleep? Open the app, wake it, quit, and retry.')
     lines, tries = [], 0
     while len(lines) < count and tries < count // 20 + 10:
         tries += 1
@@ -110,6 +113,10 @@ def sentences(count):
             sys.exit('The local model never started, so there are no lines to record. Open the BITCH app once, '
                      'quit it, and try again.')
     lines += [l for l in FALLBACK_LINES if l not in lines]
+    try:
+        llm.stop_server()                    # free its memory before the voice model renders the lines
+    except Exception:
+        pass
     random.shuffle(lines)
     return lines[:count]
 
