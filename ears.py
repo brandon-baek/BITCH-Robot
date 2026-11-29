@@ -1,19 +1,27 @@
 """Two-mic direction test for BITCH (INMP441 pair on I2S).
 
-    python3 ~/ears.py            # prints where sound comes from
-    python3 ~/ears.py 18         # mic spacing in cm (default 15)
+    python3 ~/ears.py 35          # mic spacing in cm (default 15)
+    python3 ~/ears.py 35 40       # also: how much louder than the room a sound must be (default 30)
+    python3 ~/ears.py 35 center   # clap 5 times straight ahead to fix a lean; saved for next time
 
 Mic A (L/R to GND) is the left channel, mic B (L/R to 3.3V) the right.
 Angle: 0 = straight ahead, negative = toward mic A, positive = toward mic B.
 Two mics can't tell front from back.
 """
-import subprocess, sys, numpy as np
+import json, os, subprocess, sys, numpy as np
 
 RATE, CHUNK = 48000, 1024                 # about 21 ms per reading, short enough to catch one clap
 SPACING = float(sys.argv[1]) / 100 if len(sys.argv) > 1 else 0.15
 SOUND = 343.0
 MAX_LAG = int(SPACING / SOUND * RATE) + 1
-LOUD = float(sys.argv[2]) if len(sys.argv) > 2 else 12   # how much louder than the quiet room a sound must be
+CENTER = len(sys.argv) > 2 and sys.argv[2] == 'center'
+LOUD = float(sys.argv[2]) if len(sys.argv) > 2 and not CENTER else 30   # how much louder than the quiet room
+SAVE = os.path.expanduser('~/.bitch-pi/ears.json')
+try:
+    OFFSET = json.load(open(SAVE)).get('offset', 0.0)     # samples; makes "straight ahead" read 0
+except (OSError, ValueError):
+    OFFSET = 0.0
+LONG = 15                                                  # a long sound reports every ~0.3 s
 
 
 def card():
@@ -55,12 +63,30 @@ def show(angle, n, loud):
     print(f'A  {line}  B    {angle:+4.0f}°   {word}   {loud:5.0f}x louder than the room')
 
 
+def report(burst, peak, centers):
+    lag = float(np.median(burst))
+    if CENTER:
+        centers.append(lag)
+        print(f'  clap {len(centers)}: {lag:+.0f} samples off center')
+        if len(centers) == 5:
+            off = float(np.median(centers))
+            os.makedirs(os.path.dirname(SAVE), exist_ok=True)
+            json.dump({'offset': off}, open(SAVE, 'w'))
+            print(f'Saved. Straight ahead was {off:+.0f} samples off; that is corrected from now on.')
+            raise KeyboardInterrupt
+        return
+    s = np.clip((lag - OFFSET) / RATE * SOUND / SPACING, -1, 1)
+    show(float(np.degrees(np.arcsin(s))), len(burst), peak)
+
+
 def main():
     c = card()
     cmd = ['arecord', '-q', '-D', f'plughw:{c}', '-c', '2', '-r', str(RATE), '-f', 'S32_LE', '-t', 'raw']
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     print(f'Listening (mics {SPACING*100:.0f} cm apart). Talk or clap from different sides. Ctrl+C to stop.')
-    noise, burst, bg, peak = None, [], None, 0
+    noise, burst, bg, peak, centers = None, [], None, 0, []
+    if CENTER:
+        print('Centering: stand straight in front of the robot and clap 5 times, a second apart.')
     try:
         while True:
             raw = p.stdout.read(CHUNK * 8)
@@ -78,12 +104,13 @@ def main():
                 lag, conf = delay(X, bg)
                 if conf > 0.4:                    # a clear peak, not a guess
                     burst.append(lag); peak = max(peak, level / noise)
+                if len(burst) >= LONG:            # talking: don't wait for a pause
+                    report(burst, peak, centers)
+                    burst, peak = [], 0
                 continue
             bg = X if bg is None else bg * 0.9 + X * 0.1   # learn the quiet room
             if burst:                             # the sound just ended: one answer for it
-                lag = float(np.median(burst))
-                s = np.clip(lag / RATE * SOUND / SPACING, -1, 1)
-                show(float(np.degrees(np.arcsin(s))), len(burst), peak)
+                report(burst, peak, centers)
                 burst, peak = [], 0
     except KeyboardInterrupt:
         pass
