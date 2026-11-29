@@ -29,7 +29,7 @@ import stage
 from actor import Actor
 
 PORT = 8765
-BASE = 0.55
+BASE = 0.9    # the Actor's full base range, about 80 degrees each way
 NECK = (-0.88, -0.43)
 REST = (0, -0.8, -0.8, 0)
 # Each entry sets a target at a beat onset. Offsets are relative to calibrated
@@ -236,6 +236,10 @@ class Motion:
             actor.speed = (.58 * base_scale, 1.0, 1.8, 3.0)
             actor.accel = (1.55, 3.0, 6.5, 12.0)
         if score_frame is not None:
+            # Performances were choreographed for the Actor's own full speed. The conversation speed
+            # caps above (set for whatever mode was active) were muting every dance and song.
+            actor.speed = (5 * base_scale, 5., 5., 5.)
+            actor.accel = (math.inf,) * 4
             pose, stiffness, idle = score_frame
             actor.idle_amt = idle * .35
             actor.to(*pose, stiff=stiffness)

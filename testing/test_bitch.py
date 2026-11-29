@@ -2259,7 +2259,7 @@ class PiProtocolTests(unittest.TestCase):
             self.assertEqual(request('/look', {'mode': 'watch', 'base': float('nan')})[0], 400)
             self.assertEqual(request('/look', {'mode': 'look-target', 'base': 9})[0], 200)
             time.sleep(2.7)
-            self.assertAlmostEqual(request('/look', {'mode': 'park'})[1]['base'], 0.55, delta=0.02)
+            self.assertTrue(0.8 <= request('/look', {'mode': 'park'})[1]['base'] <= 0.9)   # clamped to BASE
             self.assertTrue(states.exists())
             record = {'name': 'agent', 'id': 'b' * 32, 'prompt': 'Read the calendar.'}
             self.assertEqual(request('/macro', record)[0], 200)

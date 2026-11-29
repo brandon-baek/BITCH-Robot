@@ -70,7 +70,7 @@ def show(angle, n, loud):
     print(f'A  {line}  B    {angle:+4.0f}°   {word}   {loud:5.0f}x louder than the room')
 
 
-BASE_MAX = 0.55                       # brain.py's limit for the base (about 50 degrees)
+BASE_MAX = 0.9                        # brain.py's limit for the base (about 80 degrees)
 _last_turn = [0.0]
 
 
