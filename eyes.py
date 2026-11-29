@@ -4,7 +4,7 @@
     python3 ~/BITCH-Robot/eyes.py follow    # BITCH turns and nods to keep the face centered
     python3 ~/BITCH-Robot/eyes.py snap      # saves one photo to ~/eyes.jpg (check the picture is the right way up)
 
-Needs: sudo apt install -y python3-opencv python3-picamera2
+Needs: sudo apt install -y python3-opencv opencv-data python3-picamera2
 The camera sits on top of the head with its connector up, so every frame is turned 180 degrees.
 """
 import json, os, sys, time, urllib.request
@@ -55,7 +55,7 @@ def main():
         print('Saved ~/eyes.jpg')
         return
     if CASCADE is None:
-        sys.exit('Face model not found. Run: sudo apt install -y python3-opencv')
+        sys.exit('Face model not found. Run: sudo apt install -y opencv-data')
     faces_model = cv2.CascadeClassifier(CASCADE)
     base, neck = 0.0, -0.6
     if mode == 'follow':
