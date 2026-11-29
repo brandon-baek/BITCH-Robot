@@ -78,7 +78,12 @@ def turn_to(angle):
     _last_turn[0] = time.time()
     base = max(-BASE_MAX, min(BASE_MAX, -angle / 90))
     body = json.dumps({'mode': 'notice', 'base': base, 'neck': -0.6}).encode()
-    req = urllib.request.Request('http://127.0.0.1:8765/look', body, {'Content-Type': 'application/json'})
+    headers = {'Content-Type': 'application/json'}
+    try:   # the Pi's own pairing key, which only programs on this Pi can read
+        headers['Authorization'] = 'Bearer ' + open(os.path.expanduser('~/.bitch-pi/robot.key')).read().strip()
+    except OSError:
+        pass
+    req = urllib.request.Request('http://127.0.0.1:8765/look', body, headers)
     try:
         urllib.request.urlopen(req, timeout=1).read()
     except Exception as e:
