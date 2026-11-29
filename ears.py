@@ -95,7 +95,9 @@ def turn_to(angle):
 
 
 def report(burst, peak, centers):
-    lag = float(np.median(burst))
+    # Trust the start of a sound: the direct path arrives first, echoes off walls and the desk
+    # arrive a few milliseconds later and pull later readings the wrong way.
+    lag = float(np.median(burst[:3]))
     if CENTER:
         centers.append(lag)
         step = len(centers) // 5 if len(centers) % 5 else len(centers) // 5 - 1
