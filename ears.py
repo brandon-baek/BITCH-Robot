@@ -23,10 +23,17 @@ def card():
     sys.exit('Mic card not found. Is dtoverlay=googlevoicehat-soundcard in /boot/firmware/config.txt?')
 
 
-def delay(a, b):
-    """GCC-PHAT on the speech band: how many samples b lags a, and how sure (0..1)."""
+def cross(a, b):
     n = 2 * len(a)
-    X = np.fft.rfft(a, n) * np.conj(np.fft.rfft(b, n))
+    return np.fft.rfft(a, n) * np.conj(np.fft.rfft(b, n))
+
+
+def delay(X, background=None):
+    """GCC-PHAT on the speech band: how many samples b lags a, and how sure.
+    The room's steady background (hum, electrical noise that hits both mics at once) is subtracted first."""
+    if background is not None:
+        X = X - background
+    n = 2 * (len(X) - 1)
     f = np.fft.rfftfreq(n, 1 / RATE)
     X[(f < 300) | (f > 5000)] = 0            # drop hum and hiss, which line up at zero lag
     cc = np.fft.irfft(X / (np.abs(X) + 1e-12), n)
@@ -52,7 +59,7 @@ def main():
     cmd = ['arecord', '-q', '-D', f'plughw:{c}', '-c', '2', '-r', str(RATE), '-f', 'S32_LE', '-t', 'raw']
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     print(f'Listening (mics {SPACING*100:.0f} cm apart). Talk or clap from different sides. Ctrl+C to stop.')
-    noise, burst = None, []
+    noise, burst, bg = None, [], None
     try:
         while True:
             raw = p.stdout.read(CHUNK * 8)
@@ -65,11 +72,13 @@ def main():
                 noise = level
             else:
                 noise *= 1.002                    # the quiet floor drifts up slowly
+            X = cross(x[:, 0], x[:, 1])
             if level > max(noise * 4, 1e6):
-                lag, conf = delay(x[:, 0], x[:, 1])
-                if conf > 0.7:                    # a clear peak, not a guess
+                lag, conf = delay(X, bg)
+                if conf > 0.4:                    # a clear peak, not a guess
                     burst.append(lag)
                 continue
+            bg = X if bg is None else bg * 0.9 + X * 0.1   # learn the quiet room
             if burst:                             # the sound just ended: one answer for it
                 lag = float(np.median(burst))
                 s = np.clip(lag / RATE * SOUND / SPACING, -1, 1)
