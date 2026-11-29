@@ -3,19 +3,22 @@
     python3 ~/ears.py 35          # mic spacing in cm (default 15)
     python3 ~/ears.py 35 40       # also: how much louder than the room a sound must be (default 30)
     python3 ~/ears.py 35 center   # clap 5 times straight ahead to fix a lean; saved for next time
+    python3 ~/ears.py 35 turn     # BITCH turns toward each sound (needs the brain service running)
 
 Mic A (L/R to GND) is the left channel, mic B (L/R to 3.3V) the right.
 Angle: 0 = straight ahead, negative = toward mic A, positive = toward mic B.
 Two mics can't tell front from back.
 """
-import json, os, subprocess, sys, numpy as np
+import json, os, subprocess, sys, time, urllib.request, numpy as np
 
 RATE, CHUNK = 48000, 1024                 # about 21 ms per reading, short enough to catch one clap
 SPACING = float(sys.argv[1]) / 100 if len(sys.argv) > 1 else 0.15
 SOUND = 343.0
 MAX_LAG = int(SPACING / SOUND * RATE) + 1
-CENTER = len(sys.argv) > 2 and sys.argv[2] == 'center'
-LOUD = float(sys.argv[2]) if len(sys.argv) > 2 and not CENTER else 30   # how much louder than the quiet room
+CENTER = 'center' in sys.argv[2:]
+TURN = 'turn' in sys.argv[2:]
+_nums = [a for a in sys.argv[2:] if a.replace('.', '', 1).isdigit()]
+LOUD = float(_nums[0]) if _nums else 30   # how much louder than the quiet room
 SAVE = os.path.expanduser('~/.bitch-pi/ears.json')
 try:
     OFFSET = json.load(open(SAVE)).get('offset', 0.0)     # samples; makes "straight ahead" read 0
@@ -63,6 +66,25 @@ def show(angle, n, loud):
     print(f'A  {line}  B    {angle:+4.0f}°   {word}   {loud:5.0f}x louder than the room')
 
 
+BASE_MAX = 0.55                       # brain.py's limit for the base (about 50 degrees)
+_last_turn = [0.0]
+
+
+def turn_to(angle):
+    """Ask the Pi's brain to turn the base toward the sound. Mic A is on BITCH's left, and a
+    positive base value turns left, so a sound toward A (negative angle) means a positive base."""
+    if time.time() - _last_turn[0] < 0.8:
+        return                                     # let the last turn land first
+    _last_turn[0] = time.time()
+    base = max(-BASE_MAX, min(BASE_MAX, -angle / 90))
+    body = json.dumps({'mode': 'notice', 'base': base, 'neck': -0.6}).encode()
+    req = urllib.request.Request('http://127.0.0.1:8765/look', body, {'Content-Type': 'application/json'})
+    try:
+        urllib.request.urlopen(req, timeout=1).read()
+    except Exception as e:
+        print(f'  (could not turn: {e}. Is the brain running? bash ~/BITCH-Robot/update.sh starts it)')
+
+
 def report(burst, peak, centers):
     lag = float(np.median(burst))
     if CENTER:
@@ -76,7 +98,10 @@ def report(burst, peak, centers):
             raise KeyboardInterrupt
         return
     s = np.clip((lag - OFFSET) / RATE * SOUND / SPACING, -1, 1)
-    show(float(np.degrees(np.arcsin(s))), len(burst), peak)
+    angle = float(np.degrees(np.arcsin(s)))
+    show(angle, len(burst), peak)
+    if TURN:
+        turn_to(angle)
 
 
 def main():
