@@ -1,0 +1,97 @@
+"""BITCH's own eyes: the Pi camera finds faces and the robot keeps looking at them.
+
+    python3 ~/BITCH-Robot/eyes.py           # prints where the face is
+    python3 ~/BITCH-Robot/eyes.py follow    # BITCH turns and nods to keep the face centered
+    python3 ~/BITCH-Robot/eyes.py snap      # saves one photo to ~/eyes.jpg (check the picture is the right way up)
+
+Needs: sudo apt install -y python3-opencv python3-picamera2
+The camera sits on top of the head with its connector up, so every frame is turned 180 degrees.
+"""
+import json, os, sys, time, urllib.request
+
+import cv2
+from picamera2 import Picamera2
+
+W, H = 640, 480
+FOV_X, FOV_Y = 54.0, 41.0            # OV5647 field of view, degrees
+DEG_BASE, DEG_NECK = 90.0, 45.0      # degrees per desk.py unit (base, neck)
+BASE_MAX, NECK_RANGE = 0.9, (-0.88, -0.43)
+GAIN = 0.6                           # how much of the error to fix per step (lower = calmer)
+FLIP = True                          # camera mounted upside down
+
+CASCADE = next((p for p in ('/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
+                            getattr(cv2, 'data', None) and cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+                if p and os.path.exists(p)), None)
+
+
+def look(base, neck):
+    """Ask brain.py to look this way; returns where the body actually is."""
+    headers = {'Content-Type': 'application/json'}
+    try:
+        headers['Authorization'] = 'Bearer ' + open(os.path.expanduser('~/.bitch-pi/robot.key')).read().strip()
+    except OSError:
+        pass
+    body = json.dumps({'mode': 'watch', 'base': base, 'neck': neck}).encode()
+    req = urllib.request.Request('http://127.0.0.1:8765/look', body, headers)
+    try:
+        reply = json.loads(urllib.request.urlopen(req, timeout=1).read())
+        return reply.get('base', base), reply.get('neck', neck)
+    except Exception as e:
+        print(f'  (could not move: {e})')
+        return base, neck
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else 'watch'
+    cam = Picamera2()
+    cam.configure(cam.create_preview_configuration(main={'size': (W, H), 'format': 'RGB888'}))
+    cam.start()
+    time.sleep(1.5)                                  # let exposure settle
+    if mode == 'snap':
+        frame = cam.capture_array()
+        if FLIP:
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+        cv2.imwrite(os.path.expanduser('~/eyes.jpg'), frame)
+        print('Saved ~/eyes.jpg')
+        return
+    if CASCADE is None:
+        sys.exit('Face model not found. Run: sudo apt install -y python3-opencv')
+    faces_model = cv2.CascadeClassifier(CASCADE)
+    base, neck = 0.0, -0.6
+    if mode == 'follow':
+        base, neck = look(base, neck)
+    print('Looking for faces. Ctrl+C to stop.')
+    seen = 0
+    try:
+        while True:
+            frame = cam.capture_array()
+            if FLIP:
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
+            gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+            faces = faces_model.detectMultiScale(gray, 1.2, 5, minSize=(40, 40))
+            if len(faces) == 0:
+                if seen:
+                    print('  no face')
+                seen = 0
+                continue
+            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])   # the closest face
+            dx = (x + w / 2) / W - 0.5                         # -0.5 left .. +0.5 right of the picture
+            dy = (y + h / 2) / H - 0.5                         # -0.5 top .. +0.5 bottom
+            ax, ay = dx * FOV_X, dy * FOV_Y                    # degrees off center
+            seen += 1
+            side = 'centered' if abs(ax) < 4 else ('to its right' if ax > 0 else 'to its left')
+            print(f'face {side:12s}  {ax:+5.1f}° across  {ay:+5.1f}° down   ({len(faces)} face{"s" * (len(faces) > 1)})')
+            if mode == 'follow' and (abs(ax) > 3 or abs(ay) > 3):
+                # A face to the right of the picture means turn right, which is a lower base value.
+                base = max(-BASE_MAX, min(BASE_MAX, base - GAIN * ax / DEG_BASE))
+                # A face low in the picture means look down, which is a lower neck value.
+                neck = max(NECK_RANGE[0], min(NECK_RANGE[1], neck - GAIN * ay / DEG_NECK))
+                base, neck = look(base, neck)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cam.stop()
+
+
+if __name__ == '__main__':
+    main()
