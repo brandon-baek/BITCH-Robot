@@ -9,7 +9,7 @@ Two mics can't tell front from back.
 """
 import subprocess, sys, numpy as np
 
-RATE, CHUNK = 48000, 4800                 # 0.1 s per reading
+RATE, CHUNK = 48000, 1024                 # about 21 ms per reading, short enough to catch one clap
 SPACING = float(sys.argv[1]) / 100 if len(sys.argv) > 1 else 0.15
 SOUND = 343.0
 MAX_LAG = int(SPACING / SOUND * RATE) + 1
@@ -72,7 +72,7 @@ def main():
             if noise is None or level < noise:
                 noise = level
             else:
-                noise *= 1.002                    # the quiet floor drifts up slowly
+                noise *= 1.0005                   # the quiet floor drifts up slowly
             X = cross(x[:, 0], x[:, 1])
             if level > max(noise * LOUD, 1e6):
                 lag, conf = delay(X, bg)
