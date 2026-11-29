@@ -131,6 +131,7 @@ class Tracker:
     """Keeps the face's direction in the room (not just in the picture), with a velocity, so BITCH
     aims a little ahead of a moving face and keeps going the same way for a moment when it loses it."""
     LEAD = 0.12          # aim this many seconds ahead (covers camera delay); small, or it swings
+    FAST_LEAD = 0.22     # for a face moving quickly, aim further ahead
     COAST = 1.2          # after losing the face, keep following its motion this long
     HOLD = 6.0           # then hold the gaze this long before giving up
 
@@ -141,6 +142,7 @@ class Tracker:
         self.vyaw = self.vpitch = 0.0
         self.t = self.seen_at = 0.0
         self.dist_lean = 0.0
+        self.seen_yaw = self.seen_pitch = None
 
     def moved_to(self, base, neck):
         """brain.py's answer to each look: where the servos actually are right now."""
@@ -152,14 +154,24 @@ class Tracker:
     def saw(self, now, ax, ay, width):
         dt = self._body(now)
         yaw, pitch = self.body[0] - ax, self.body[1] - ay     # base +left, neck +up
-        if self.yaw is not None and 0 < dt < 0.5:
+        gap = now - self.seen_at
+        if self.yaw is not None and 0 < dt < 0.5 and gap < 0.5:
             vy, vp = (yaw - self.yaw) / dt, (pitch - self.pitch) / dt
-            self.vyaw += (max(-90, min(90, vy)) - self.vyaw) * 0.2
-            self.vpitch += (max(-60, min(60, vp)) - self.vpitch) * 0.2
+            self.vyaw += (max(-120, min(120, vy)) - self.vyaw) * 0.35
+            self.vpitch += (max(-60, min(60, vp)) - self.vpitch) * 0.35
+        elif self.yaw is not None and self.seen_yaw is not None and 0.05 < gap < 2.0:
+            # Found again after losing it: how far it went while unseen is its speed. Start at that
+            # speed straight away instead of creeping up to it.
+            self.vyaw = max(-120, min(120, (yaw - self.seen_yaw) / gap))
+            self.vpitch = max(-60, min(60, (pitch - self.seen_pitch) / gap))
+        self.seen_yaw, self.seen_pitch = yaw, pitch
         self.yaw, self.pitch, self.t, self.seen_at = yaw, pitch, now, now
         self.dist_lean += (lean_for(width) - self.dist_lean) * 0.2
         # Only lead a face that is clearly moving; a still face gets no prediction at all.
-        lead_y = self.vyaw * self.LEAD if abs(self.vyaw) > 20 else 0.0
+        speed = abs(self.vyaw)
+        lead_y = self.vyaw * (self.FAST_LEAD if speed > 45 else self.LEAD) if speed > 20 else 0.0
+        if abs(ax) > 0.33 * FOV_X:                    # about to leave the picture: get ahead of it
+            lead_y -= 0.3 * ax
         lead_p = self.vpitch * self.LEAD if abs(self.vpitch) > 20 else 0.0
         if abs(ax) < 3 and abs(ay) < 3 and not (lead_y or lead_p):
             return                                    # close enough: stay put instead of hunting
@@ -187,8 +199,24 @@ class Tracker:
         self.lean = self.dist_lean
 
 
+def only_one():
+    """The camera can only be open in one program. Stop an earlier eyes.py that is still running."""
+    me = os.getpid()
+    out = os.popen("pgrep -f 'eyes.py'").read().split()
+    others = [int(p) for p in out if p.isdigit() and int(p) != me and int(p) != os.getppid()]
+    for pid in others:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    if others:
+        print('Stopped an earlier eyes.py that still had the camera.')
+        time.sleep(1.0)
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'watch'
+    only_one()
     cam = Picamera2()
     cam.configure(cam.create_preview_configuration(main={'size': (W, H), 'format': 'RGB888'}))
     cam.start()

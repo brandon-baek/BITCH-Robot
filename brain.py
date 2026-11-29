@@ -232,7 +232,11 @@ class Motion:
         elif mode in LOUD:
             actor.speed = (1.4 * base_scale, 2.0, 3.0, 4.4)
             actor.accel = (4.5, 7.0, 11.0, 18.0)
-        elif mode in SOCIAL or mode in ('scan', 'track'):
+        elif mode == 'track':
+            # Following a face: quick to start and quick to stop, or a moving face gets away.
+            actor.speed = (1.6 * base_scale, 1.6, 3.0, 4.4)
+            actor.accel = (7.0, 6.0, 12.0, 18.0)
+        elif mode in SOCIAL or mode == 'scan':
             actor.speed = (.9 * base_scale, 1.3, 2.2, 3.2)
             actor.accel = (2.6, 4.2, 7.5, 12.0)
         else:
