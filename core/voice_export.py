@@ -96,7 +96,7 @@ def sentences(count):
                 'exclamations, short and long sentences (3 to 25 words), numbers written as words, names, places, '
                 'times and everyday topics, so every sound of English shows up. One per line, no numbering, no emoji.')},
                 {'role': 'user', 'content': f'Batch {tries}. Make these different from usual.'}],
-                max_tokens=900, temperature=1.0)
+                max_tokens=900, temperature=1.0, timeout=240)
             for line in raw.splitlines():
                 line = line.strip(' -•"').strip()
                 if 3 <= len(line.split()) <= 30 and line not in lines:
