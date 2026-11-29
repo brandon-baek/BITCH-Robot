@@ -26,6 +26,7 @@ import desktop_cloud
 import macros
 import pi_memory
 import stage
+import voicecache
 from actor import Actor
 
 PORT = 8765
@@ -545,6 +546,7 @@ class Body:
         self.beat = 'park'
         self.energy = self.accent = 0.
         self.gesture = (0., 0.)
+        self.mac_seen = -1e9   # last request from another machine (the Mac's BITCH)
         self.gaze = None   # (base, head pitch, lean, time) from senses.py: where the Pi's own eyes say the person is
         self.calm = False
         self.mood = None
@@ -725,7 +727,8 @@ class Body:
                 pitch = max(TRACK_PITCH[0], min(TRACK_PITCH[1], values[1]))
                 self.gaze = (base, pitch, values[2], time.monotonic())
             base, neck = self.position
-            return {'ok': True, 'busy': busy, 'base': base, 'neck': neck}
+            return {'ok': True, 'busy': busy, 'base': base, 'neck': neck,
+                    'mac_ago': round(min(1e6, time.monotonic() - self.mac_seen), 1)}
 
     def begin_show(self, item):
         name, token = item.get('name'), item.get('id')
@@ -965,6 +968,8 @@ def listen(motion_enabled=True):
 
         def authorized(self):
             if hmac.compare_digest(self.headers.get('Authorization', '').encode(), ('Bearer ' + key).encode()):
+                if not self.client_address[0].startswith('127.'):
+                    body.mac_seen = time.monotonic()      # the Mac (or a phone) is around; pi_voice stays quiet
                 return True
             self.respond(401, {'error': 'pair the Pi first'})
             return False
@@ -1120,6 +1125,24 @@ def listen(motion_enabled=True):
                         self.wfile.flush()
                     except OSError:
                         return
+                return
+            if urlsplit(self.path).path == '/voicecache':
+                # The Mac saves BITCH's common lines here, in its real cloned voice, for when the Pi talks alone.
+                try:
+                    name = parse_qs(urlsplit(self.path).query).get('text', [''])[0]
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not name or len(name) > 300 or not 44 < length <= 3_400_000:
+                        raise ValueError('need text= and a WAV')
+                    data = self.rfile.read(length)
+                    with wave.open(io.BytesIO(data), 'rb') as audio:
+                        if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 24000):
+                            raise ValueError('expected a 24 kHz mono PCM WAV')
+                    target = voicecache.path(name)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    Path(target).write_bytes(data)
+                    self.respond(200, {'ok': True})
+                except (ValueError, wave.Error, OSError) as error:
+                    self.respond(400, {'error': str(error)})
                 return
             if self.path not in ('/look', '/speak', '/stop', '/macro', '/keepalive', '/show', '/gaze'):
                 self.respond(404, {'error': 'unknown command'})

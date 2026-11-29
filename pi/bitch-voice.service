@@ -1,0 +1,15 @@
+# BITCH talking on its own when the Mac is away (pi_voice.py).
+# update.sh installs this as a user service next to bitch-brain.
+[Unit]
+Description=BITCH voice (pi_voice.py)
+After=bitch-brain.service bitch-senses.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/pi_voice.py
+WorkingDirectory=%h
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
