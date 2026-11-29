@@ -14,6 +14,7 @@ import json
 import random
 import shutil
 import sys
+import time
 import urllib.parse
 import urllib.error
 import urllib.request
@@ -98,8 +99,16 @@ def sentences(count):
                 if 3 <= len(line.split()) <= 30 and line not in lines:
                     lines.append(line)
         except Exception as error:
-            print(f'(the local model is unavailable: {error}; using fixed lines)')
-            break
+            waited = getattr(sentences, 'waited', 0)
+            if waited < 300:                     # the model server takes a minute or two to start
+                if waited == 0:
+                    print(f'Waiting for the local model to start ({error})...')
+                time.sleep(10)
+                sentences.waited = waited + 10
+                tries -= 1
+                continue
+            sys.exit('The local model never started, so there are no lines to record. Open the BITCH app once, '
+                     'quit it, and try again.')
     lines += [l for l in FALLBACK_LINES if l not in lines]
     random.shuffle(lines)
     return lines[:count]
@@ -110,7 +119,9 @@ def dataset(count):
     shutil.rmtree(folder, ignore_errors=True)
     (folder / 'wavs').mkdir(parents=True)
     rows = []
-    for i, text in enumerate(sentences(count), 1):
+    lines = sentences(count)
+    print(f'Recording {len(lines)} lines in BITCH\'s voice. This takes a while.')
+    for i, text in enumerate(lines, 1):
         try:
             signal = spoken(text)
         except Exception as error:
