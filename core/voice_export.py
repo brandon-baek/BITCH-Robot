@@ -101,6 +101,7 @@ def sentences(count):
                 line = line.strip(' -•"').strip()
                 if 3 <= len(line.split()) <= 30 and line not in lines:
                     lines.append(line)
+            print(f'  written {min(len(lines), count)}/{count} lines', flush=True)
         except Exception as error:
             waited = getattr(sentences, 'waited', 0)
             if waited < 300:                     # the model server takes a minute or two to start
