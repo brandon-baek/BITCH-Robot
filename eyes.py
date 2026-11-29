@@ -34,7 +34,17 @@ SMALL = 2                                         # find faces on a half-size pi
 
 # YuNet: a small neural face finder (the same one the Mac uses). Far steadier than the old cascades,
 # and it still finds faces turned partly away or tilted. The model file ships in the repo.
-YUNET_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mac', 'face_detection_yunet_2023mar.onnx')
+YUNET_FILE = os.path.expanduser('~/.bitch-pi/face_detection_yunet_2023mar.onnx')
+YUNET_URL = ('https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/'
+             'face_detection_yunet/face_detection_yunet_2023mar.onnx')
+if not os.path.exists(YUNET_FILE):           # one-time download (about 230 KB), not kept in the repo
+    try:
+        os.makedirs(os.path.dirname(YUNET_FILE), exist_ok=True)
+        print('Downloading the face finder model (one time)...')
+        urllib.request.urlretrieve(YUNET_URL, YUNET_FILE + '.part')
+        os.replace(YUNET_FILE + '.part', YUNET_FILE)
+    except Exception as e:
+        print(f'  could not download it ({e}); using the basic face finder')
 YUNET = None
 if hasattr(cv2, 'FaceDetectorYN') and os.path.exists(YUNET_FILE):
     YUNET = cv2.FaceDetectorYN.create(YUNET_FILE, '', (W // SMALL, H // SMALL), 0.6, 0.3, 20)
