@@ -626,3 +626,14 @@ input[type="range"] { width: 100%; accent-color: var(--kraft-bright); }
 /* Pairing QR code */
 .row.qr { justify-content: flex-start; gap: 16px; }
 .row.qr img { flex: none; border-radius: 10px; background: #fff; }
+
+/* BITCH's room map: seen from above, BITCH at the bottom center, the desk ahead */
+#roomMap { width: 100%; max-height: 220px; display: block; }
+#roomMap .ring { fill: none; stroke: var(--hairline); }
+#roomMap .facing { stroke: var(--ink-3); stroke-width: 1.5; }
+#roomMap .sound { stroke: var(--kraft-bright); stroke-width: 2; stroke-linecap: round; }
+#roomMap .person { fill: var(--ink); }
+#roomMap .person.gone { fill: none; stroke: var(--ink-3); stroke-dasharray: 2 2; }
+#roomMap .person.focus { fill: var(--kraft); }
+#roomMap text { font: 600 9px var(--text); fill: var(--ink); text-anchor: middle; }
+#roomMap text.gone { fill: var(--ink-3); font-weight: 400; }

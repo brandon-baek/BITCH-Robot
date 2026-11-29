@@ -17,6 +17,7 @@ HTTP on port 8766, with the same robot.key as brain.py (Authorization: Bearer <k
     GET  /stream    the picture with what it sees drawn on it (MJPEG), for the app
     GET  /ears      16 kHz mono 16-bit sound, as it arrives
     POST /settings  {"follow": bool, "sound_turn": bool, "low_light": "auto"|"on"|"off"}
+    POST /identify  {"faces": [{"x": 0..1, "y": 0..1, "name": str}]}: names the Mac recognized in the picture
 
 Without a camera or mics it still runs and says so in /state.
 """
@@ -111,8 +112,20 @@ def gcc_phat(a, b, background=None):
 
 
 class Ears:
-    """Owns the mic pair. Hands out sound to listeners and reports where sounds come from."""
-    LOUD = 25                     # times louder than the quiet room before a sound counts
+    """Owns the mic pair. Hands out sound to listeners and reports sounds worth turning toward.
+
+    Like a person, it doesn't react to loudness alone:
+      startle  a sudden sound much louder than the last second (a clap, a door, a dropped cup): full turn
+      voice    someone talking (speech-band sound held for a third of a second): full turn
+      glance   a smaller new sound: a half turn, and back if there's nothing there
+    and it gets used to things: a sound that keeps coming from the same place (a fan, a TV, music)
+    counts for less each time, and wears off after half a minute of quiet from there.
+    """
+    FLOOR_X = {'startle': 150, 'voice': 4.0, 'glance': 8}   # times above the quiet room (a clap is ~100-700x)
+    JUMP_X = 4.0                    # a startle is also this much louder than the last second
+    VOICE_BLOCKS = 15               # 0.3 s of speech-like sound
+    REFRACTORY = 1.2                # seconds between reactions
+    HANGOVER = 10                   # 0.2 s: the gaps between words don't end a voice
 
     def __init__(self, on_sound):
         self.on_sound = on_sound
@@ -121,8 +134,9 @@ class Ears:
         self.listeners = []
         self.lock = threading.Lock()
         self.level = 0.0
-        self.last = None           # (time, angle) of the latest located sound
-        self.muted_until = 0.0     # brain.py is playing sound: don't turn toward our own speaker
+        self.last = None           # (time, angle, kind) of the latest reaction-worthy sound
+        self.muted_until = 0.0
+        self.habit = {}            # 20-degree bin -> (count, time): what it's used to hearing
         try:
             self.cal = json.load(open(EARS_FILE))
         except (OSError, ValueError):
@@ -152,6 +166,17 @@ class Ears:
         reach = self.cal.get('reach_a' if rel < 0 else 'reach_b') or 0.35 / SOUND * RATE
         return float(np.degrees(np.arcsin(np.clip(rel / reach, -1, 1))))
 
+    def used_to(self, angle, now):
+        """How familiar sounds from this direction are: 1 = new, higher = ignore more."""
+        count, t = self.habit.get(int((angle + 90) // 20), (0.0, now))
+        count *= 0.5 ** ((now - t) / 30)                         # half-life of 30 s
+        return 1 + 0.8 * count
+
+    def got_used(self, angle, now):
+        key_ = int((angle + 90) // 20)
+        count, t = self.habit.get(key_, (0.0, now))
+        self.habit[key_] = (count * 0.5 ** ((now - t) / 30) + 1, now)
+
     def run(self):
         while True:
             self.device = self.find()
@@ -170,40 +195,70 @@ class Ears:
             time.sleep(2)
 
     def loop(self, proc):
-        noise, burst, bg, peak = None, [], None, 0.0
+        floor, recent, bg = None, None, None
+        lags, voiced, onset, event_level, quiet_run = [], 0, None, 0.0, 0
+        acted = 0.0
+        freqs = np.fft.rfftfreq(BLOCK, 1 / RATE)
+        band = (freqs > 300) & (freqs < 3400)
         while True:
             raw = proc.stdout.read(BLOCK * 8)
             if len(raw) < BLOCK * 8:
                 return
             x = np.frombuffer(raw, dtype='<i4').astype(np.float64).reshape(-1, 2)
             x -= x.mean(axis=0)
-            # Speech for the Mac: both mics mixed, 48 kHz -> 16 kHz (average of 3), a little gain.
-            mono = x.mean(axis=1).reshape(-1, 3).mean(axis=1) / 2 ** 31 * 6
-            pcm = (np.clip(mono, -1, 1) * 32767).astype('<i2').tobytes()
+            mixed = x.mean(axis=1)
+            # Speech for the Mac: 48 kHz -> 16 kHz (average of 3), a little gain.
+            pcm = (np.clip(mixed.reshape(-1, 3).mean(axis=1) / 2 ** 31 * 6, -1, 1) * 32767).astype('<i2').tobytes()
             with self.lock:
                 for q in self.listeners:
                     try:
                         q.put_nowait(pcm)
                     except queue.Full:
                         pass
-            level = float(np.sqrt((x ** 2).mean()))
+            level = float(np.sqrt((x ** 2).mean())) + 1.0
             self.level = level
-            noise = level if noise is None or level < noise else noise * 1.0005
-            now = time.time()
+            floor = level if floor is None or level < floor else floor * 1.0004     # the quiet room
+            recent = level if recent is None else recent * 0.95 + level * 0.05       # about the last second
+            spectrum = np.abs(np.fft.rfft(mixed)) ** 2
+            speechy = spectrum[band].sum() / (spectrum.sum() + 1e-9) > 0.6
             lag, conf, X = gcc_phat(x[:, 0], x[:, 1], bg)
-            if level > max(noise * self.LOUD, 1e6) and now > self.muted_until:
-                if conf > 0.4:
-                    burst.append(lag)
-                    peak = max(peak, level / max(noise, 1))
-                if len(burst) < 15:
+            now = time.time()
+            loud = level / floor
+            if loud < 2:
+                bg = X if bg is None else bg * 0.9 + X * 0.1                        # learn the room's hum
+            if now < self.muted_until:
+                lags, voiced, onset = [], 0, None
+                continue
+            active = loud > 2.5
+            quiet_run = 0 if active else quiet_run + 1
+            if active and conf > 0.35:
+                if onset is None:
+                    onset, event_level, lags, voiced = now, 0.0, [], 0
+                lags.append(lag)
+                event_level = max(event_level, loud)
+                voiced = voiced + 1 if speechy else voiced
+                if onset and level > recent * self.JUMP_X and loud > self.FLOOR_X['startle']:
+                    kind = 'startle'
+                elif voiced >= self.VOICE_BLOCKS:
+                    kind = 'voice'
+                else:
                     continue
-            elif level <= max(noise * self.LOUD, 1e6):
-                bg = X if bg is None else bg * 0.9 + X * 0.1
-            if burst:
-                angle = self.angle(float(np.median(burst[:3])))   # the start of a sound, before echoes
-                self.last = (now, angle, peak)
-                self.on_sound(angle, peak)
-                burst, peak = [], 0.0
+            elif onset is not None and quiet_run >= self.HANGOVER:
+                kind = 'glance' if event_level > self.FLOOR_X['glance'] else None   # a short sound just ended
+            else:
+                continue
+            if kind is None or now - acted < self.REFRACTORY:
+                if kind is not None or quiet_run >= self.HANGOVER:
+                    lags, voiced, onset = [], 0, None
+                continue
+            angle = self.angle(float(np.median(lags[:4])))          # the start of a sound, before echoes
+            need = self.FLOOR_X[kind] * self.used_to(angle, now)
+            if event_level >= need or kind == 'voice' and event_level >= need * 0.8:
+                acted = now
+                self.got_used(angle, now)
+                self.last = (now, angle, kind)
+                self.on_sound(angle, kind)
+            lags, voiced, onset = [], 0, None
 
 
 # ---------------------------------------------------------------- eyes
@@ -303,34 +358,158 @@ class Eyes:
             return self.frame, list(self.faces), self.at
 
 
+# ---------------------------------------------------------------- the room
+class Person:
+    def __init__(self, pid, yaw, pitch, size, now):
+        self.id, self.yaw, self.pitch, self.size = pid, yaw, pitch, size
+        self.first = self.seen = now
+        self.name = None
+        self.spoke = 0.0           # last time a voice came from where they are
+        self.gone = False          # BITCH looked at their spot and they weren't there
+        self.vyaw = 0.0
+
+    def info(self, now):
+        return {'id': self.id, 'name': self.name, 'yaw': round(self.yaw, 1), 'pitch': round(self.pitch, 1),
+                'seen': round(now - self.seen, 1), 'here': not self.gone, 'talking': now - self.spoke < 2}
+
+
+class World:
+    """BITCH's picture of the room, in directions around its base (degrees, + is its left).
+
+    People stay where they were last seen even when the head turns away, like object permanence.
+    They only leave the map when BITCH looks at their spot and finds it empty, or after a long time.
+    A panorama of small pictures remembers what each direction looked like."""
+    MATCH = 14.0                   # degrees: the same person if this close to where they were
+    FORGET_GONE, FORGET = 600, 3 * 3600
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.people = {}
+        self.next = 1
+        self.panorama = {}         # 15-degree bin -> (time, jpeg)
+
+    def see(self, now, faces, view_yaw, view_pitch, fov_x, fov_y):
+        """faces: [(yaw, pitch, size)] in room directions. Returns the person id for each face."""
+        with self.lock:
+            ids, taken = [], set()
+            for yaw, pitch, size in faces:
+                best, dist = None, self.MATCH
+                for p in self.people.values():
+                    if p.id in taken:
+                        continue
+                    guess = p.yaw + p.vyaw * min(1.0, now - p.seen)
+                    d = math.hypot(guess - yaw, (p.pitch - pitch) * 0.7)
+                    if d < dist:
+                        best, dist = p, d
+                if best is None:
+                    best = Person(self.next, yaw, pitch, size, now)
+                    self.people[best.id] = best
+                    self.next += 1
+                else:
+                    dt = max(1e-3, now - best.seen)
+                    if dt < 0.5:
+                        best.vyaw += ((yaw - best.yaw) / dt - best.vyaw) * 0.3
+                    else:
+                        best.vyaw = 0.0
+                    best.yaw, best.pitch, best.size = yaw, pitch, size
+                best.seen, best.gone = now, False
+                taken.add(best.id)
+                ids.append(best.id)
+            # Negative evidence: looking straight at someone's spot for a while and they aren't there.
+            for p in self.people.values():
+                if p.id in taken or p.gone:
+                    continue
+                in_view = abs(p.yaw - view_yaw) < fov_x / 2 - 5 and abs(p.pitch - view_pitch) < fov_y / 2 - 4
+                if in_view and now - p.seen > 2.5:
+                    p.gone = True
+            for pid in [p.id for p in self.people.values()
+                        if now - p.seen > (self.FORGET_GONE if p.gone else self.FORGET)]:
+                del self.people[pid]
+            return ids
+
+    def heard(self, now, yaw):
+        """Who is probably talking: the nearest person still believed here, if close to the sound."""
+        with self.lock:
+            here = [p for p in self.people.values() if not p.gone]
+            p = min(here, key=lambda p: abs(p.yaw - yaw), default=None)
+            if p and abs(p.yaw - yaw) < 25:
+                p.spoke = now
+                return p
+            return None
+
+    def name(self, pid, name):
+        with self.lock:
+            if pid in self.people:
+                for other in self.people.values():
+                    if other.name == name and other.id != pid:
+                        other.name = None              # one person per name
+                self.people[pid].name = name
+
+    def get(self, pid):
+        with self.lock:
+            return self.people.get(pid)
+
+    def remember_view(self, yaw, jpeg, now):
+        with self.lock:
+            self.panorama[int(round(yaw / 15))] = (now, jpeg)
+
+    def snapshot(self, now):
+        with self.lock:
+            return {'people': [p.info(now) for p in sorted(self.people.values(), key=lambda p: p.yaw)],
+                    'views': sorted(k * 15 for k in self.panorama)}
+
+
 # ---------------------------------------------------------------- attention
 class Attention:
-    """Decides where BITCH looks: sound first, then the camera, with memory of where you were."""
-    SEARCH = 2.5         # after turning to a sound, look for a face this long
-    HOLD = 6.0
+    """Decides where BITCH looks, using the room map:
+    - a voice or a startling sound turns it there, aiming at whoever it remembers in that spot
+    - a camera face becomes a person in the room; it keeps following the person it's with,
+      and switches to someone else in view when they start talking
+    - when the face is lost it chases its motion, holds, then lets go, but the person stays on the map
+    """
+    SEARCH = {'startle': 2.5, 'voice': 3.0, 'glance': 1.3}
+    SWITCH_AFTER = 2.0         # seconds with one person before a talker elsewhere can pull the gaze
 
     def __init__(self, ears_status, eyes):
         self.eyes = eyes
+        self.world = World()
         self.lock = threading.Lock()
         self.state = 'idle'
         self.since = time.time()
-        self.sound_target = None   # (time, base)
+        self.sound_target = None   # (time, base, pitch or None, kind)
+        self.focus = None          # person id BITCH is with
         self.track = None
         self.position = (0.0, -0.6)
-        self.busy = False          # brain.py is making sound (its own voice must not pull the head around)
-        self.quiet_at = 0.0        # when that sound ended; echoes ring on a little longer
+        self.busy = False
+        self.quiet_at = 0.0
         self.label = 'Waiting'
+        self.last_view = 0.0
 
-    def heard(self, angle, loudness):
-        if not settings.get('sound_turn') or self.busy or time.time() - self.quiet_at < 0.6:
+    def heard(self, angle, kind):
+        """A sound worth turning toward. Mic A is on BITCH's left, so a negative angle is a positive yaw."""
+        if self.busy or time.time() - self.quiet_at < 0.6:
+            return
+        now = time.time()
+        yaw = -angle
+        who = self.world.heard(now, yaw) if kind == 'voice' else None
+        if not settings.get('sound_turn'):
             return
         with self.lock:
-            if self.state in ('tracking',):
-                return               # already with someone: one sound doesn't steal the gaze
-            # Mic A is on BITCH's left, so a sound toward A (negative angle) is a positive base.
-            base = max(-0.9, min(0.9, -angle / DEG_BASE))
-            self.sound_target = (time.time(), base)
-            self._set('turning', f'Heard something {"left" if angle < 0 else "right"} ({abs(angle):.0f}°)')
+            if self.state == 'tracking':
+                same = who is not None and who.id == self.focus
+                if kind == 'glance' or same or (kind == 'voice' and now - self.since < self.SWITCH_AFTER):
+                    return                     # with someone: small sounds and their own voice don't move it
+            if kind == 'glance':
+                here = self.position[0] * DEG_BASE
+                yaw = here + (yaw - here) * 0.5          # a glance: half way, eyes first
+            base = max(-0.9, min(0.9, (who.yaw if who else yaw) / DEG_BASE))
+            pitch = (who.pitch / DEG_NECK) if who else None
+            self.sound_target = (now, base, pitch, kind)
+            name = (who.name or 'someone') if who else None
+            side = 'left' if angle < 0 else 'right'
+            self._set('turning', {'voice': f'Turning to {name}' if name else f'Someone talking on the {side}',
+                                  'startle': f'Startled: a sound on the {side}',
+                                  'glance': f'Glancing {side}'}[kind])
 
     def _set(self, state, label):
         if state != self.state:
@@ -343,31 +522,88 @@ class Attention:
         frame, faces, at = self.eyes.latest()
         now = time.time()
         with self.lock:
-            fresh = faces and now - at < 0.3
+            view_yaw, view_pitch = self.position[0] * DEG_BASE, self.position[1] * DEG_NECK
+            fresh = bool(faces) and now - at < 0.3
+            ids, angles = [], []
+            if fresh:
+                for x, y, w, h in faces:
+                    ax = ((x + w / 2) / W - 0.5) * eyelib.FOV_X
+                    ay = ((y + h / 2) / H - 0.5) * eyelib.FOV_Y
+                    angles.append((ax, ay, w))
+                ids = self.world.see(now, [(view_yaw - ax, view_pitch - ay, w) for ax, ay, w in angles],
+                                     view_yaw, view_pitch, eyelib.FOV_X, eyelib.FOV_Y)
+            elif now - at < 0.3:
+                self.world.see(now, [], view_yaw, view_pitch, eyelib.FOV_X, eyelib.FOV_Y)
+            if frame is not None and now - self.last_view > 2 and abs(self.position[0] * DEG_BASE - view_yaw) < 1:
+                self.last_view = now
+                self.remember(frame, view_yaw, now)
             if self.track is None:
                 self.track = eyelib.Tracker()
             self.track.moved_to(*self.position)
-            if fresh and settings.get('follow'):
-                x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-                ax = ((x + w / 2) / W - 0.5) * eyelib.FOV_X
-                ay = ((y + h / 2) / H - 0.5) * eyelib.FOV_Y
+            if ids and settings.get('follow'):
+                pick = self.choose(ids, now)
+                ax, ay, w = angles[ids.index(pick)]
+                if pick != self.focus:
+                    self.track = eyelib.Tracker()
+                    self.track.moved_to(*self.position)
+                self.focus = pick
                 self.track.saw(now, ax, ay, w)
-                self._set('tracking', 'Following a face' + (' (low light)' if self.eyes.dark else ''))
+                who = self.world.get(pick)
+                name = who.name if who and who.name else 'someone'
+                others = len(ids) - 1
+                self._set('tracking', f'Looking at {name}' + (f' (+{others} more)' if others else '')
+                          + (' · low light' if self.eyes.dark else ''))
                 return self.track.base, self.track.neck, self.track.lean
             if self.state == 'turning':
-                t, base = self.sound_target
-                if now - t < self.SEARCH:
+                t, base, pitch, kind = self.sound_target
+                if now - t < self.SEARCH[kind]:
                     self.track.base = base
-                    return base, -0.6, 0.0
+                    return base, (pitch if pitch is not None else self.position[1]), 0.0
                 self._set('idle', 'Waiting')
                 return None
             if self.state in ('tracking', 'coasting') and self.track.lost(now):
-                self._set('coasting', 'Lost the face: looking where it went')
+                self._set('coasting', 'Lost sight: looking where they went')
                 return self.track.base, self.track.neck, self.track.lean
             if self.state != 'idle':
-                self._set('idle', 'Waiting')
+                who = self.world.get(self.focus) if self.focus else None
+                self._set('idle', f'Remembers {who.name or "someone"} at {abs(who.yaw):.0f}° '
+                          f'{"left" if who.yaw > 0 else "right"}' if who and not who.gone else 'Waiting')
                 self.track = None
             return None
+
+    def choose(self, ids, now):
+        """Who to look at among the faces in view: someone who just started talking, else the person
+        it's already with, else the closest."""
+        people = [self.world.get(i) for i in ids]
+        talking = [p for p in people if p and now - p.spoke < 1.5 and p.id != self.focus]
+        if talking and now - self.since > self.SWITCH_AFTER:
+            return talking[0].id
+        if self.focus in ids:
+            return self.focus
+        return max(people, key=lambda p: p.size if p else 0).id
+
+    def remember(self, frame, yaw, now):
+        try:
+            import cv2
+            ok, jpg = cv2.imencode('.jpg', cv2.resize(frame, (160, 120)), [cv2.IMWRITE_JPEG_QUALITY, 60])
+            if ok:
+                self.world.remember_view(yaw, jpg.tobytes(), now)
+        except Exception:
+            pass
+
+    def identify(self, names):
+        """The Mac recognized faces in the current picture: [{'x': 0..1, 'y': 0..1, 'name': str}]."""
+        import eyes as eyelib
+        now = time.time()
+        view_yaw, view_pitch = self.position[0] * DEG_BASE, self.position[1] * DEG_NECK
+        for item in names:
+            yaw = view_yaw - (float(item['x']) - 0.5) * eyelib.FOV_X
+            pitch = view_pitch - (float(item['y']) - 0.5) * eyelib.FOV_Y
+            with self.world.lock:
+                here = [p for p in self.world.people.values() if now - p.seen < 2]
+                p = min(here, key=lambda p: math.hypot(p.yaw - yaw, p.pitch - pitch), default=None)
+            if p and math.hypot(p.yaw - yaw, p.pitch - pitch) < 10 and isinstance(item.get('name'), str):
+                self.world.name(p.id, item['name'][:40])
 
     def run(self):
         """Send the gaze to brain.py about 15 times a second while there's something to look at."""
@@ -378,7 +614,7 @@ class Attention:
             if gaze is not None:
                 reply = post_brain('/gaze', {'base': round(gaze[0], 4), 'neck': round(gaze[1], 4),
                                             'lean': round(gaze[2], 4)})
-            elif time.time() - asked > 0.25:          # nothing to look at: still ask whether it's talking
+            elif time.time() - asked > 0.25:          # nothing to look at: still ask where it is and if it's talking
                 asked = time.time()
                 reply = post_brain('/gaze', {})
             if reply:
@@ -411,6 +647,13 @@ def draw(eyes, attention, ears):
     for i, (x, y, w, h) in enumerate(sorted(faces, key=lambda f: -f[2] * f[3])):
         color = (75, 145, 196) if i == 0 and attention.state == 'tracking' else (190, 190, 190)   # kraft / grey
         cv2.rectangle(view, (x, y), (x + w, y + h), color, 2)
+    people = attention.world.snapshot(time.time())['people']
+    here = attention.position[0] * DEG_BASE
+    for p in people:                  # who it remembers, and where, along the top edge
+        cx = int(W / 2 - (p['yaw'] - here) / 90 * W / 2)
+        if 0 <= cx < W:
+            cv2.putText(view, p['name'] or f"#{p['id']}", (max(4, cx - 20), 48), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (255, 255, 255) if p['here'] else (140, 140, 140), 1)
     cv2.drawMarker(view, (W // 2, H // 2), (255, 255, 255), cv2.MARKER_CROSS, 16, 1)
     if ears.last and time.time() - ears.last[0] < 1.5:
         angle = ears.last[1]
@@ -456,7 +699,10 @@ def serve(ears, eyes, attention):
                 self.reply(200, {
                     'ears': ears.status, 'eyes': eyes.status, 'attention': attention.state,
                     'label': attention.label, 'faces': len(faces) if time.time() - at < 0.5 else 0,
-                    'sound': ({'angle': round(last[1], 1), 'ago': round(time.time() - last[0], 1)} if last else None),
+                    'sound': ({'angle': round(last[1], 1), 'kind': last[2], 'ago': round(time.time() - last[0], 1)}
+                              if last else None),
+                    'world': attention.world.snapshot(time.time()),
+                    'facing': round(attention.position[0] * DEG_BASE, 1),
                     'level': round(ears.level / 2 ** 31, 4), 'dark': eyes.dark,
                     'brightness': round(eyes.brightness), 'gain': round(eyes.gain, 1), 'fps': round(eyes.fps, 1),
                     'settings': settings.all(),
@@ -499,14 +745,18 @@ def serve(ears, eyes, attention):
         def do_POST(self):
             if not self.allowed():
                 return
-            if urlparse(self.path).path != '/settings':
-                self.reply(404, {'error': 'unknown'})
-                return
+            path = urlparse(self.path).path
             try:
                 n = int(self.headers.get('Content-Length', '0'))
-                data = json.loads(self.rfile.read(n)) if 0 < n < 2000 else {}
-                self.reply(200, settings.update(data if isinstance(data, dict) else {}))
-            except ValueError as e:
+                data = json.loads(self.rfile.read(n)) if 0 < n < 20000 else {}
+                if path == '/settings':
+                    self.reply(200, settings.update(data if isinstance(data, dict) else {}))
+                elif path == '/identify' and isinstance(data, dict) and isinstance(data.get('faces'), list):
+                    attention.identify([f for f in data['faces'][:12] if isinstance(f, dict)])
+                    self.reply(200, {'ok': True})
+                else:
+                    self.reply(404, {'error': 'unknown'})
+            except (ValueError, TypeError, KeyError) as e:
                 self.reply(400, {'error': str(e)})
 
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)

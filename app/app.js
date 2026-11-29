@@ -730,16 +730,42 @@ async function calibrate(step, track = false) {
   }
 }
 
+function drawRoom(senses) {
+  // Directions are degrees around BITCH's base, + to its left. Seen from above with the desk ahead,
+  // its left is on the screen's left.
+  const at = (deg, r) => [-Math.sin(deg * Math.PI / 180) * r, -Math.cos(deg * Math.PI / 180) * r];
+  const parts = ['<path class="ring" d="M -100 0 A 100 100 0 0 1 100 0"/>', '<path class="ring" d="M -55 0 A 55 55 0 0 1 55 0"/>'];
+  const [fx, fy] = at(senses.facing || 0, 40);
+  parts.push(`<line class="facing" x1="0" y1="0" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}"/>`);
+  if (senses.sound && senses.sound.ago < 4) {
+    const [sx, sy] = at(-senses.sound.angle, 100);
+    const [tx, ty] = at(-senses.sound.angle, 70);
+    parts.push(`<line class="sound" x1="${tx.toFixed(1)}" y1="${ty.toFixed(1)}" x2="${sx.toFixed(1)}" y2="${sy.toFixed(1)}"/>`);
+  }
+  for (const person of senses.world?.people || []) {
+    const [x, y] = at(Math.max(-90, Math.min(90, person.yaw)), 78);
+    const focus = senses.attention === 'tracking' && Math.abs(person.yaw - (senses.facing || 0)) < 20 && person.here;
+    const cls = person.here ? (focus ? 'person focus' : 'person') : 'person gone';
+    parts.push(`<circle class="${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${person.talking ? 7 : 5}"/>`);
+    const label = (person.name || 'Someone').replace(/[<&>"]/g, '');
+    parts.push(`<text class="${person.here ? '' : 'gone'}" x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}">${label}</text>`);
+  }
+  parts.push('<circle class="person focus" cx="0" cy="0" r="6"/>');
+  $('roomMap').innerHTML = parts.join('');
+}
+
 function renderSenses(senses) {
   $('sensesGroup').hidden = !senses;
   if (!senses) return;
   const attention = {idle: 'Waiting', turning: 'Turning toward a sound', tracking: 'Following a face', coasting: 'Looking where you went'};
   $('sensesAttention').textContent = senses.label || attention[senses.attention] || senses.attention;
   const sound = senses.sound;
+  const kinds = {voice: 'Voice', startle: 'Sudden sound', glance: 'Small sound'};
   $('sensesSound').textContent = !sound ? 'Nothing yet'
-    : `${Math.abs(sound.angle) < 12 ? 'In front' : sound.angle < 0 ? 'Left' : 'Right'} · ${Math.round(Math.abs(sound.angle))}° · ${sound.ago < 60 ? Math.round(sound.ago) + ' s ago' : 'a while ago'}`;
+    : `${kinds[sound.kind] || 'Sound'} · ${Math.abs(sound.angle) < 12 ? 'in front' : sound.angle < 0 ? 'left' : 'right'} · ${sound.ago < 60 ? Math.round(sound.ago) + ' s ago' : 'a while ago'}`;
   $('sensesLight').textContent = senses.eyes !== 'Seeing' ? senses.eyes
     : (senses.dark ? 'Low light · ' : 'Normal · ') + Math.round(senses.fps) + ' fps';
+  drawRoom(senses);
   const set = senses.settings || {};
   if (document.activeElement !== $('senses_follow')) $('senses_follow').checked = !!set.follow;
   if (document.activeElement !== $('senses_sound_turn')) $('senses_sound_turn').checked = !!set.sound_turn;

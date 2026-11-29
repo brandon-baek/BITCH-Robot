@@ -105,6 +105,20 @@ class RobotEyes(Device):
     def __init__(self):
         super().__init__('robot-eyes', "BITCH's eyes", ('eyes',), 'Waiting for the Pi')
         self.online = False
+        self.shared = 0.0
+
+    def share_names(self):
+        """Tell the Pi who the Mac recognized, so its room map knows names, not just faces."""
+        if time.monotonic() - self.shared < 0.7:
+            return
+        self.shared = time.monotonic()
+        snap = self.hub.sight.people_snapshot() if self.hub.sight else None
+        if not snap or snap.get('camera') != self.id:
+            return
+        faces = [{'x': round(p['center'][0], 3), 'y': round(p['center'][1], 3), 'name': p['name']}
+                 for p in snap['people'] if p.get('name') and p.get('face_fresh')]
+        if faces:
+            threading.Thread(target=call, args=('/identify', {'faces': faces}), daemon=True).start()
 
     def start(self):
         threading.Thread(target=self.capture, daemon=True).start()
@@ -121,6 +135,7 @@ class RobotEyes(Device):
                 self.detail = 'Standby'
                 time.sleep(0.4)
                 continue
+            self.share_names()
             jpg = call('/frame', timeout=1.5)
             if isinstance(jpg, bytes):
                 frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
