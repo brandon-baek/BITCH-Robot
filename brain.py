@@ -122,7 +122,7 @@ SOFTNESS = {'doze': .45, 'stretch': .8, 'sad': .6, 'lonely': .6, 'yawn': .6, 'sh
             'scared': 1.5, 'alarm': 1.4, 'victory': 1.3, 'happy': 1.25, 'recognize': 1.25, 'notice': 1.25,
             'double-take': 1.25}
 # These can cut a gesture short. Anything else waits until the current gesture has made its point.
-URGENT = {'listen', 'attend', 'notice', 'alarm', 'scared', 'park', 'aim', 'show'}
+URGENT = {'listen', 'attend', 'notice', 'alarm', 'scared', 'park', 'aim', 'show', 'track'}
 LOUD = {'victory', 'alarm', 'scared'}   # the only states allowed to move fast
 # Separate quick head accents from the heavier arm's slower weight transfer.
 SPEECH_WEIGHT = {'speak-gentle': .68, 'speak-upbeat': 1.2, 'speak-emphatic': 1.16,
@@ -151,7 +151,7 @@ def connection_key():
 
 def command(item):
     mode = item.get('mode')
-    if mode not in SOCIAL | {'scan', 'watch', 'park', 'aim'}:
+    if mode not in SOCIAL | {'scan', 'watch', 'park', 'aim', 'track'}:
         raise ValueError('unknown motion mode')
     base, neck = float(item.get('base', 0)), float(item.get('neck', -0.8))
     if not math.isfinite(base) or not math.isfinite(neck):
@@ -229,7 +229,7 @@ class Motion:
         elif mode in LOUD:
             actor.speed = (1.4 * base_scale, 2.0, 3.0, 4.4)
             actor.accel = (4.5, 7.0, 11.0, 18.0)
-        elif mode in SOCIAL or mode == 'scan':
+        elif mode in SOCIAL or mode in ('scan', 'track'):
             actor.speed = (.9 * base_scale, 1.3, 2.2, 3.2)
             actor.accel = (2.6, 4.2, 7.5, 12.0)
         else:
@@ -361,7 +361,7 @@ class Motion:
 
         # Layer continuous Pixar emotional baseline + organic non-repeating breathing when live.
         # Blend baseline down during active phrases so crafted silhouettes never double-stack or saturate.
-        if mood and mode not in ('park', 'aim', 'doze', 'yawn') and not (calm and active_phrase is None and frames is None):
+        if mood and mode not in ('park', 'aim', 'track', 'doze', 'yawn') and not (calm and active_phrase is None and frames is None):
             mb, ma, mn, mh, mst = character.mood_baseline(mood, now, self.noise.sample(now))
             blend = 0.35 if active_phrase is not None else 1.0
             if mode not in SPEECH:
@@ -390,6 +390,12 @@ class Motion:
             arm += .05 * self.lean
             neck += .05 * self.lean
             tilt += .05 * self.lean
+        elif mode == 'track':
+            # Following a face with the Pi's own camera: no idle gestures, just the gaze plus a lean
+            # in when the person is far and back when they're close (sent as the lean gesture).
+            self.lean = 0.
+            arm += gesture[1]
+            tilt += gesture[0]
         else:
             self.lean = 0.
             if energy > 0 and following:
@@ -418,7 +424,7 @@ class Motion:
         # When mood baseline is active, disable Actor's built-in sine idle completely so two oscillators
         # never fight each other and bounce the arm while trying to stay still.
         base_idle = 0.0 if mood else (.52 if following else .85)
-        actor.idle_amt = base_idle if mode not in ('aim', 'park') else 0
+        actor.idle_amt = base_idle if mode not in ('aim', 'park', 'track') else 0
         if calm and not (self.idle_beat or self.idle_phrase):
             actor.idle_amt = 0
         if self.cue_at is not None and now - self.cue_at < .14:
@@ -840,7 +846,7 @@ class Body:
                 now = time.monotonic()
                 with self.lock:
                     energy, accent = self.energy, self.accent
-                    gesture = self.gesture if now - self.look_at < .3 else (0., 0.)
+                    gesture = self.gesture if now - self.look_at < (1.5 if self.look[0] == 'track' else .3) else (0., 0.)
                     calm = self.calm
                     mood = self.mood
                     sfx_volume = self.sfx_volume

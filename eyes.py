@@ -7,7 +7,7 @@
 Needs: sudo apt install -y python3-opencv opencv-data python3-picamera2
 The camera sits on top of the head with its connector up, so every frame is turned 180 degrees.
 """
-import json, os, sys, time, urllib.request
+import json, math, os, sys, time, urllib.request
 
 import cv2
 from picamera2 import Picamera2
@@ -24,14 +24,23 @@ CASCADE = next((p for p in ('/usr/share/opencv4/haarcascades/haarcascade_frontal
                 if p and os.path.exists(p)), None)
 
 
-def look(base, neck):
+FACE_AT_1M = 100        # face width in pixels about 1 m away
+LEAN_MAX = 0.35         # brain.py allows up to 0.5
+
+
+def lean_for(width):
+    """Far away (small face): lean in. Very close (big face): lean back. Positive arm = lower = forward."""
+    return max(-LEAN_MAX, min(LEAN_MAX, 0.3 * math.log2(FACE_AT_1M / max(width, 1))))
+
+
+def look(base, neck, lean=0.0):
     """Ask brain.py to look this way; returns where the body actually is."""
     headers = {'Content-Type': 'application/json'}
     try:
         headers['Authorization'] = 'Bearer ' + open(os.path.expanduser('~/.bitch-pi/robot.key')).read().strip()
     except OSError:
         pass
-    body = json.dumps({'mode': 'watch', 'base': base, 'neck': neck}).encode()
+    body = json.dumps({'mode': 'track', 'base': base, 'neck': neck, 'lean': round(lean, 3)}).encode()
     req = urllib.request.Request('http://127.0.0.1:8765/look', body, headers)
     try:
         reply = json.loads(urllib.request.urlopen(req, timeout=1).read())
@@ -57,7 +66,7 @@ def main():
     if CASCADE is None:
         sys.exit('Face model not found. Run: sudo apt install -y opencv-data')
     faces_model = cv2.CascadeClassifier(CASCADE)
-    base, neck = 0.0, -0.6
+    base, neck, lean, last_face = 0.0, -0.6, 0.0, 0.0
     if mode == 'follow':
         base, neck = look(base, neck)
     print('Looking for faces. Ctrl+C to stop.')
@@ -73,7 +82,10 @@ def main():
                 if seen:
                     print('  no face')
                 seen = 0
+                if mode == 'follow' and time.time() - last_face < 4:
+                    look(base, neck, lean)          # hold the gaze for a moment instead of giving up
                 continue
+            last_face = time.time()
             x, y, w, h = max(faces, key=lambda f: f[2] * f[3])   # the closest face
             dx = (x + w / 2) / W - 0.5                         # -0.5 left .. +0.5 right of the picture
             dy = (y + h / 2) / H - 0.5                         # -0.5 top .. +0.5 bottom
@@ -81,12 +93,13 @@ def main():
             seen += 1
             side = 'centered' if abs(ax) < 4 else ('to its right' if ax > 0 else 'to its left')
             print(f'face {side:12s}  {ax:+5.1f}° across  {ay:+5.1f}° down   ({len(faces)} face{"s" * (len(faces) > 1)})')
-            if mode == 'follow' and (abs(ax) > 3 or abs(ay) > 3):
-                # A face to the right of the picture means turn right, which is a lower base value.
-                base = max(-BASE_MAX, min(BASE_MAX, base - GAIN * ax / DEG_BASE))
-                # A face low in the picture means look down, which is a lower neck value.
-                neck = max(NECK_RANGE[0], min(NECK_RANGE[1], neck - GAIN * ay / DEG_NECK))
-                base, neck = look(base, neck)
+            if mode == 'follow':
+                if abs(ax) > 3:   # a face right of center means turn right: a lower base value
+                    base = max(-BASE_MAX, min(BASE_MAX, base - GAIN * ax / DEG_BASE))
+                if abs(ay) > 3:   # a face low in the picture means look down: a lower neck value
+                    neck = max(NECK_RANGE[0], min(NECK_RANGE[1], neck - GAIN * ay / DEG_NECK))
+                lean += (lean_for(w) - lean) * 0.2           # ease into the new distance
+                base, neck = look(base, neck, lean)
     except KeyboardInterrupt:
         pass
     finally:
