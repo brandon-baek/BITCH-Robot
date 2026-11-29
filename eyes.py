@@ -200,24 +200,47 @@ class Tracker:
 
 
 def only_one():
-    """The camera can only be open in one program. Stop an earlier eyes.py that is still running."""
-    me = os.getpid()
-    out = os.popen("pgrep -f 'eyes.py'").read().split()
-    others = [int(p) for p in out if p.isdigit() and int(p) != me and int(p) != os.getppid()]
-    for pid in others:
+    """The camera can only be open in one program. Stop an earlier eyes.py that is still running,
+    even one paused with Ctrl+Z (a paused program ignores a polite stop until it is woken)."""
+    me, parent = os.getpid(), os.getppid()
+    def others():
+        out = os.popen("pgrep -f 'python3.*eyes.py'").read().split()
+        return [int(p) for p in out if p.isdigit() and int(p) not in (me, parent)]
+    found = others()
+    for sig in (18, 15):                     # SIGCONT wakes a paused copy, then SIGTERM stops it
+        for pid in found:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+    for _ in range(30):
+        if not others():
+            break
+        time.sleep(0.1)
+    for pid in others():                     # still there after 3 s: force it
         try:
-            os.kill(pid, 15)
+            os.kill(pid, 9)
         except OSError:
             pass
-    if others:
+    if found:
         print('Stopped an earlier eyes.py that still had the camera.')
         time.sleep(1.0)
+
+
+def open_camera():
+    for attempt in range(5):
+        try:
+            return Picamera2()
+        except RuntimeError:
+            if attempt == 4:
+                sys.exit('The camera is busy in another program. Close it (or reboot the Pi) and try again.')
+            time.sleep(1.0)
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'watch'
     only_one()
-    cam = Picamera2()
+    cam = open_camera()
     cam.configure(cam.create_preview_configuration(main={'size': (W, H), 'format': 'RGB888'}))
     cam.start()
     time.sleep(1.5)                                  # let exposure settle
