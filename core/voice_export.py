@@ -81,44 +81,51 @@ def cache():
     print('Saved on the Pi. These lines will sound exactly like BITCH even when the Mac is off.')
 
 
+# Pieces for the training lines: everyday words, names, places, numbers and BITCH's attitude, mixed so every
+# sound of English shows up many times. No language model needed.
+OPENERS = ['Okay,', 'Honestly,', 'Wait,', 'Listen,', 'So,', 'Ugh,', 'Oh,', 'Hey,', 'Fine,', 'Look,', 'Well,', 'Yikes,',
+           'Alright,', 'Hmm,', 'Wow,', 'Seriously,', 'Ooh,', 'Right,', 'Nope,', 'Yes,']
+PEOPLE = ['Brandon', 'your mom', 'Sarah', 'Jake', 'Grandma', 'the mailman', 'your brother', 'Mister Kim', 'Olivia',
+          'the neighbors', 'Professor Lee', 'Dad', 'Maya', 'Chris', 'everybody', 'nobody']
+PLACES = ['the kitchen', 'Glendale', 'the library', 'New Jersey', 'the beach', 'Seoul', 'the garage', 'Pasadena',
+          'the gym', 'the dentist', 'Trader Joe’s', 'the airport', 'school', 'the backyard', 'Hollywood', 'the park']
+THINGS = ['the pizza', 'your keys', 'a cardboard box', 'the laptop charger', 'my googly eyes', 'the blue sweater',
+          'a cup of coffee', 'the remote', 'three pencils', 'the vacuum', 'a giant pumpkin', 'the jazz playlist',
+          'the yellow umbrella', 'my servo motor', 'the frozen waffles', 'a stack of homework', 'the bicycle']
+VERBS = ['forgot', 'found', 'broke', 'ordered', 'cleaned', 'hid', 'borrowed', 'dropped', 'finished', 'painted',
+         'fixed', 'lost', 'cooked', 'washed', 'packed', 'stole', 'returned', 'measured', 'charged', 'shipped']
+TIMES = ['at seven fifteen', 'tomorrow morning', 'last Thursday', 'in twenty minutes', 'around noon', 'tonight',
+         'on Saturday', 'at half past nine', 'next week', 'yesterday afternoon', 'at midnight', 'in an hour']
+NUMBERS = ['two', 'eleven', 'forty-three', 'a hundred and six', 'seventeen', 'nine thousand', 'zero', 'sixty-eight',
+           'three point five', 'twelve', 'ninety-nine', 'a million']
+FEELINGS = ['thrilled', 'suspicious', 'exhausted', 'jealous', 'starving', 'confused', 'proud', 'annoyed', 'curious',
+            'nervous', 'delighted', 'bored', 'impressed', 'sleepy', 'worried', 'smug']
+TEMPLATES = [
+    '{o} {p} {v} {t} {w}.', 'Did {p} really go to {l} {w}?', '{o} I need you to bring me {t} {w}.',
+    'Why is {t} sitting in {l}?', 'I am {f} that {p} {v} {t}.', 'There are exactly {n} reasons I am {f} right now.',
+    '{o} put {t} back in {l} before {p} notices.', 'Remind me {w} to call {p}.', 'It is {n} degrees in {l} today.',
+    'Who {v} {t}? Be honest.', '{o} I would never get {f} about {t}. Okay, maybe once.',
+    'You owe me {n} dollars for {t}.', 'Let us go to {l} {w}, and do not tell {p}.', 'Is it just me, or is {t} weird?',
+    '{p} looked {f} when they saw {t} in {l}.', '{o} that is the most {f} I have felt all week.',
+    'Turn left at {l}, and meet me there {w}.', 'I counted {n} things in {l}, and {t} was the strangest.',
+    'Quick question: where did you put {t}?', 'Tell {p} I said hi, and that I am {f}.',
+]
+
+
 def sentences(count):
-    """Varied lines in BITCH's style, for training. Written by the local model; a few fixed ones if it's away."""
-    from . import llm
-    print('Starting the local model to write the lines (a minute or two)...')
-    if not llm.start_server(wait=300):
-        sys.exit('The local model would not start. Is BITCH in deep sleep? Open the app, wake it, quit, and retry.')
-    lines, tries = [], 0
-    while len(lines) < count and tries < count // 20 + 10:
-        tries += 1
-        try:
-            raw = llm.chat([{'role': 'system', 'content': (
-                'Write 30 different things a sassy, warm desk robot named BITCH might say out loud. Mix questions, '
-                'exclamations, short and long sentences (3 to 25 words), numbers written as words, names, places, '
-                'times and everyday topics, so every sound of English shows up. One per line, no numbering, no emoji.')},
-                {'role': 'user', 'content': f'Batch {tries}. Make these different from usual.'}],
-                max_tokens=900, temperature=1.0, timeout=240)
-            for line in raw.splitlines():
-                line = line.strip(' -•"').strip()
-                if 3 <= len(line.split()) <= 30 and line not in lines:
-                    lines.append(line)
-            print(f'  written {min(len(lines), count)}/{count} lines', flush=True)
-        except Exception as error:
-            waited = getattr(sentences, 'waited', 0)
-            if waited < 300:                     # the model server takes a minute or two to start
-                if waited == 0:
-                    print(f'Waiting for the local model to start ({error})...')
-                time.sleep(10)
-                sentences.waited = waited + 10
-                tries -= 1
-                continue
-            sys.exit('The local model never started, so there are no lines to record. Open the BITCH app once, '
-                     'quit it, and try again.')
-    lines += [l for l in FALLBACK_LINES if l not in lines]
-    try:
-        llm.stop_server()                    # free its memory before the voice model renders the lines
-    except Exception:
-        pass
-    random.shuffle(lines)
+    """Varied lines in BITCH's style for training, built from the pieces above (same lines every run)."""
+    rng = random.Random(7)
+    lines, seen = [], set(FALLBACK_LINES)
+    lines += FALLBACK_LINES
+    while len(lines) < count:
+        line = rng.choice(TEMPLATES).format(
+            o=rng.choice(OPENERS), p=rng.choice(PEOPLE), l=rng.choice(PLACES), t=rng.choice(THINGS),
+            v=rng.choice(VERBS), w=rng.choice(TIMES), n=rng.choice(NUMBERS), f=rng.choice(FEELINGS))
+        line = line[0].upper() + line[1:]
+        if line not in seen:
+            seen.add(line)
+            lines.append(line)
+    rng.shuffle(lines)
     return lines[:count]
 
 
