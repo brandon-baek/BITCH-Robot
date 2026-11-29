@@ -139,13 +139,16 @@ def utterances():
 
 # ---------------------------------------------------------------- speaking
 class Voice:
-    def __init__(self):
+    LOUDNESS = 0.08          # speech level (RMS); Piper alone comes out much louder than BITCH's other sounds
+
+    def __init__(self, stock=False):
         self.voice, self.rate = None, 22050
         try:
             from piper import PiperVoice
         except Exception as e:
             raise RuntimeError(f'Piper is not installed ({e}); run pi/voice_setup.sh')
-        model = next((os.path.join(VOICE_DIR, n) for n in ('bitch.onnx', 'en_US-lessac-medium.onnx')
+        names = ('en_US-lessac-medium.onnx',) if stock else ('bitch.onnx', 'en_US-lessac-medium.onnx')
+        model = next((os.path.join(VOICE_DIR, n) for n in names
                       if os.path.exists(os.path.join(VOICE_DIR, n))), None)
         if not model:
             raise RuntimeError('no Piper voice in ~/.bitch-pi/voice; run pi/voice_setup.sh')
@@ -166,7 +169,9 @@ class Voice:
         audio = np.frombuffer(raw, '<i2').astype(np.float32)
         n = int(len(audio) * 24000 / self.rate)
         audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
-        return audio.astype('<i2').tobytes()
+        rms = float(np.sqrt((audio ** 2).mean())) / 32768 + 1e-6
+        audio *= min(1.0, self.LOUDNESS / rms)
+        return np.clip(audio, -32767, 32767).astype('<i2').tobytes()
 
 
 def speak(voice, sentences):
@@ -268,10 +273,11 @@ def main():
                 pass
 
 
-def say(text):
-    """Try the voice by itself:  python3 ~/pi_voice.py say "Hello there"  (plays it and saves ~/voice_test.wav)"""
+def say(text, stock=False):
+    """Try the voice by itself:  python3 ~/pi_voice.py say "Hello there"  (plays it and saves ~/voice_test.wav)
+    python3 ~/pi_voice.py compare "Hello there"   plays the stock voice, then the trained one"""
     import subprocess
-    voice = Voice()
+    voice = Voice(stock=stock)
     print(f'Speaking with {voice.name}')
     t = time.time()
     data = voice.pcm(text)
@@ -286,6 +292,12 @@ def say(text):
 if __name__ == '__main__':
     import sys
     if len(sys.argv) > 2 and sys.argv[1] == 'say':
+        say(' '.join(sys.argv[2:]))
+    elif len(sys.argv) > 2 and sys.argv[1] == 'compare':
+        print('1) Before training:')
+        say(' '.join(sys.argv[2:]), stock=True)
+        time.sleep(0.8)
+        print('2) After training:')
         say(' '.join(sys.argv[2:]))
     else:
         main()
