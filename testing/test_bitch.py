@@ -2261,6 +2261,15 @@ class PiProtocolTests(unittest.TestCase):
             time.sleep(2.7)
             self.assertTrue(0.8 <= request('/look', {'mode': 'park'})[1]['base'] <= 0.9)   # clamped to BASE
             self.assertTrue(states.exists())
+            # senses.py: an empty gaze only asks if the Pi is making sound; a real one steers the body
+            asked = request('/gaze', {})
+            self.assertEqual(asked[0], 200)
+            self.assertFalse(asked[1]['busy'])
+            self.assertEqual(request('/gaze', {'base': .3, 'neck': -.7, 'lean': 2})[0], 400)
+            for _ in range(40):
+                request('/gaze', {'base': -.4, 'neck': -.6, 'lean': 0})
+                time.sleep(.06)
+            self.assertLess(request('/gaze', {})[1]['base'], -.2)   # the Pi's eyes turned it, with no Mac look
             record = {'name': 'agent', 'id': 'b' * 32, 'prompt': 'Read the calendar.'}
             self.assertEqual(request('/macro', record)[0], 200)
             self.assertEqual(request('/macro', record)[0], 200)

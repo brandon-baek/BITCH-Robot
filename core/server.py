@@ -199,6 +199,8 @@ def state(req: Request):
     data['wear'] = getattr(hub.get('robot'), 'wear', None)
     data['voice_energy'] = round(voice.articulation()[0], 2)
     data['robot_online'] = bool(getattr(hub.get('robot'), 'online', False))
+    from .devices.senses import senses_state
+    data['senses'] = senses_state.snapshot()
     data['speaker_name'] = hub.brain.speaker if remaining else None
     return data
 
@@ -256,6 +258,21 @@ async def settings(req: Request):
         from .devices.mac import ask_permission
         ask_permission('camera')
     return {'ok': True}
+
+
+@app.post('/api/senses')
+async def senses_settings(req: Request):
+    authorize(req)
+    data = await payload(req)
+    allowed = {'follow': bool, 'sound_turn': bool, 'low_light': str}
+    if not data or any(key not in allowed or type(value) is not allowed[key] for key, value in data.items()) \
+            or data.get('low_light', 'auto') not in ('auto', 'on', 'off'):
+        raise HTTPException(400, 'Invalid senses setting.')
+    from .devices.senses import call
+    result = await asyncio.to_thread(call, '/settings', data)
+    if result is None:
+        raise HTTPException(503, 'The Pi senses are offline.')
+    return result
 
 
 @app.post('/api/test-speaker')

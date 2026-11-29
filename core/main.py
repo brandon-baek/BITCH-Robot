@@ -57,6 +57,9 @@ def main():
     hub.brain, hub.hearing, hub.sight = Brain(), Hearing(), Sight()
     if not args.no_robot:
         hub.add(Robot())
+        from .devices.senses import RobotEars, RobotEyes
+        hub.add(RobotEars())
+        hub.add(RobotEyes())
     if not args.quiet:
         hub.add(MacSpeaker())
     if not args.no_mic:

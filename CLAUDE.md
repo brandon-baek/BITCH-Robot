@@ -22,7 +22,11 @@ personality, memory and habits, and it should notice things on its own instead o
   - S2 arm on ch1, S3 neck on ch2, S4 head on ch3: 1000–2000 µs
   - Positions run from -1 to 1. REST = [0, -0.8, -0.8, 0]. A higher neck value means looking up; a higher arm value
     means lower (bedtime uses arm 1.0 or more, past the normal range).
-- Sound plays on a JBL Flip 3 over Bluetooth using `pw-play` (PipeWire).
+- Sound plays on a JBL Flip 3 over Bluetooth using `pw-play` (PipeWire), or a USB clip-on speaker.
+- Two INMP441 I2S mics on a breadboard (`dtoverlay=googlevoicehat-soundcard`, card `sndrpigooglevoi`, 48 kHz stereo S32):
+  Pi pins 1 (3.3V), 14 (GND), 12 (SCK), 35 (WS), 38 (SD). Mic A (L/R to GND) is BITCH's left, mic B (L/R to 3.3V) its right.
+- A 5 MP OV5647 Pi camera on top of the head, connector up (so pictures are turned 180°), on a 50 cm ribbon with slack loops at each joint.
+- In face tracking (`track` look mode) the arm stands up to -0.5 and leans to help the neck; `neck` means the head's pitch.
 - An SSD1306 OLED is wired but not detected yet (its RES pin needs to go to Pi pin 7). face.py is ready for it. A 4" lazy Susan bearing for
   the base is waiting to be installed.
 - Brandon's Mac is an M1 Pro (user `brandon.baek`). Ollama is installed. BITCH's Python environment is `~/dc-venv`,
@@ -38,10 +42,12 @@ personality, memory and habits, and it should notice things on its own instead o
 | `character.py`, `actor.py` | Pi | Gestures as readable poses (turn, lean, look, tilt): one lead action each, head first then body (`lag`), held key poses; conversation states are held postures. `Actor` is the spring integrator |
 | `desktop_chatgpt.py`, `macros.py` | Pi | BITCH's own Chromium (profile `~/.bitch-pi/chromium`, DevTools on 127.0.0.1:9223, `--password-store=basic` because the GNOME keyring hangs Chromium) drives chatgpt.com: effort slider (Instant/Medium), paste, Enter, read the reply, preload the next chat. `python3 desktop_chatgpt.py status|modes|controls|ask fast "…"` |
 | `face.py`, `hardware.py` | Pi | OLED googly-eye face (SSD1306 on I2C, RES on GPIO4/pin 7; pure-Python drawing, `--png` to test on a Mac); detects screen/mic/camera and reports them as caps in /ping |
+| `senses.py` | Pi | BITCH's own senses (user service `bitch-senses`, port 8766, robot.key): two INMP441 mics give sound direction and a 16 kHz stream (`/ears`); the head camera finds faces (YuNet) with a low-light mode; attention turns to a sound, then follows the face with momentum, coasts and holds when it's lost, and sends the gaze to brain.py `/gaze`. `/state`, `/frame`, `/stream`, `/settings` |
+| `eyes.py`, `ears.py` | Pi | Test tools for the camera and the mics (stop `bitch-senses` first). `ears.py 35 center` is the clap calibration senses.py uses (`~/.bitch-pi/ears.json`); `eyes.Tracker` is the momentum tracker |
 | `control.py` | Pi | Keyboard driving mode |
 | `core/` | Mac | BITCH's mind: `python -m core` (the BITCH app runs `python -m core --app`). App on :8780 (http) and :8781 (https) |
 | `core/hub.py` | Mac | Device registry, events, routing (which device speaks a reply), app updates |
-| `core/devices/` | Mac | Drivers: `robot.py` (the Pi over HTTP; voice streams to the Pi's `/speak_stream` as it is made), `mac.py` (mic, camera, speaker), `web.py` (phones/app over the /link WebSocket). New hardware = a new driver |
+| `core/devices/` | Mac | Drivers: `robot.py` (the Pi over HTTP; voice streams to the Pi's `/speak_stream` as it is made), `senses.py` ("BITCH's ears" and "BITCH's eyes" from the Pi's senses service, plus its state for the app), `mac.py` (mic, camera, speaker), `web.py` (phones/app over the /link WebSocket). New hardware = a new driver |
 | `core/hearing.py`, `sight.py`, `faces.py`, `voice.py` | Mac | Silero VAD + Parakeet (Whisper only when the name was missed) for any ears device (name prompt, early end of turn, never-deaf lead-in, `EchoGate` for talk-over); YuNet/SFace faces, desk map, arrivals, eyes stay on whoever BITCH is talking with; BITCH's own cloned voice (Qwen3-TTS, `core/voices/`, Kokoro as backup) streamed as it is written, with word-timed gestures and a glance at anyone it names |
 | `core/prosody.py` | Mac | How something was said (pitch, range, loudness, pace) against that mic's usual voice, as a note for the brain |
 | `core/power.py` | Mac | Deep sleep ("BITCH, take a break for an hour", the app's Rest buttons, or by itself when the Mac runs low on memory): unloads the brain, voice and Whisper (about 19 GB), parks, keeps the fast ears listening. Wakes on its name, a timer or an alarm, saying a pre-recorded "give me about N seconds" (learned from real wake-ups). The watchdog reads `kern.memorystatus_level` so the Mac never runs out |

@@ -593,6 +593,7 @@ class Sight:
         noticed_until = 0.
         thinking_since = None
         last_park = 0.
+        here = (0., REST_NECK)   # where the body last said it was
         while True:
             robot = hub.get('robot')
             now = time.monotonic()
@@ -665,6 +666,10 @@ class Sight:
                 last_camera, last_focus, last_aim, noticed_until = camera_id, None, None, 0.
             calibration = config.get('camera_calibration').get(camera_id) if camera_id else None
             attention_aim = aim_at(*target[1:], calibration) if target else None
+            if camera_id == 'robot-eyes' and target:
+                # The camera rides on the head, so a spot in the picture is not a fixed spot on the desk.
+                # The Pi aims from its own eyes (senses.py) and brain.py swaps that gaze in; here, stay put.
+                attention_aim = here
             if target and speaking and not chirping:
                 # Saying someone's name who is in view: a quick look their way, then back to the listener.
                 named = voice.glance_now()
@@ -766,6 +771,7 @@ class Sight:
                 if result.get('beat'):
                     drive['gesture'] = result['beat']
                     drive['pose'] = result.get('pose')
+                here = (result['base'], result.get('neck', REST_NECK))
                 drive['base'] = round(result['base'], 2)
                 if 'neck' in result:
                     drive['neck'] = round(result['neck'], 2)

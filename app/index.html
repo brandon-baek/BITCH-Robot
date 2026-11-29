@@ -145,6 +145,21 @@
       </div>
     </section>
 
+    <section class="group" id="sensesGroup" hidden>
+      <h3>BITCH’s own senses</h3>
+      <div class="list">
+        <div class="row"><span>Attention</span><span class="value" id="sensesAttention">Waiting</span></div>
+        <div class="row"><span>Last sound</span><span class="value" id="sensesSound">Nothing yet</span></div>
+        <div class="row"><span>Light</span><span class="value" id="sensesLight">–</span></div>
+        <label class="row"><span>Follow faces</span><input class="switch" id="senses_follow" type="checkbox" role="switch"></label>
+        <label class="row"><span>Turn toward sounds</span><input class="switch" id="senses_sound_turn" type="checkbox" role="switch"></label>
+        <label class="row"><span>Low-light mode</span><select id="senses_low_light">
+          <option value="auto">Automatic</option><option value="on">Always</option><option value="off">Never</option>
+        </select></label>
+      </div>
+      <p class="footnote">The two mics on the box hear which side a sound came from, so BITCH turns toward it, then the camera on its head finds your face and follows it. In a dark room it slows the camera down to gather more light. To use them for talking too, pick “BITCH’s ears” and “BITCH’s eyes” above.</p>
+    </section>
+
     <section class="group">
       <h3>Behavior</h3>
       <div class="list">

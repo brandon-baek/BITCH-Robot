@@ -357,9 +357,11 @@ async function refresh() {
   options('camera_source', [['off', 'Off'], ...entries('eyes')], settings.camera_source);
   const cameraOn = devices.some(device => device.id === settings.camera_source && device.online);
   $('cameraView').hidden = $('attentionRow').hidden = !cameraOn;
+  $('alignment').hidden = settings.camera_source === 'robot-eyes';   // it rides on the head: nothing to align
   options('speaker_source', [['auto', 'Automatic'], ['off', 'Off'], ...entries('voice')], settings.speaker_source);
   if (document.activeElement !== $('brain_source')) $('brain_source').value = settings.brain_source || 'local';
   $('speakerTest').textContent = state.output ? 'Test ' + (state.output === 'Raspberry Pi' ? 'Pi speaker' : state.output) : 'Test speaker';
+  renderSenses(state.senses);
   const robot = devices.find(device => device.id === 'robot');
   $('robotStatus').textContent = robot ? robot.detail : 'Off';
   $('modelName').textContent = state.model || '';
@@ -728,6 +730,22 @@ async function calibrate(step, track = false) {
   }
 }
 
+function renderSenses(senses) {
+  $('sensesGroup').hidden = !senses;
+  if (!senses) return;
+  const attention = {idle: 'Waiting', turning: 'Turning toward a sound', tracking: 'Following a face', coasting: 'Looking where you went'};
+  $('sensesAttention').textContent = senses.label || attention[senses.attention] || senses.attention;
+  const sound = senses.sound;
+  $('sensesSound').textContent = !sound ? 'Nothing yet'
+    : `${Math.abs(sound.angle) < 12 ? 'In front' : sound.angle < 0 ? 'Left' : 'Right'} · ${Math.round(Math.abs(sound.angle))}° · ${sound.ago < 60 ? Math.round(sound.ago) + ' s ago' : 'a while ago'}`;
+  $('sensesLight').textContent = senses.eyes !== 'Seeing' ? senses.eyes
+    : (senses.dark ? 'Low light · ' : 'Normal · ') + Math.round(senses.fps) + ' fps';
+  const set = senses.settings || {};
+  if (document.activeElement !== $('senses_follow')) $('senses_follow').checked = !!set.follow;
+  if (document.activeElement !== $('senses_sound_turn')) $('senses_sound_turn').checked = !!set.sound_turn;
+  if (document.activeElement !== $('senses_low_light')) $('senses_low_light').value = set.low_light || 'auto';
+}
+
 function renderPeople(people) {
   const list = $('profiles');
   const signature = JSON.stringify(people.profiles);
@@ -942,6 +960,9 @@ for (const key of ['idle', 'keep_audio', 'check_ins', 'natural_memory', 'sounds'
     }
     return api('settings', {[key]: value});
   });
+}
+for (const key of ['follow', 'sound_turn', 'low_light']) {
+  action('senses_' + key, 'change', e => api('senses', {[key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value}));
 }
 $('volume').addEventListener('input', () => { $('volumeValue').value = $('volume').value + '%'; });
 action('volume', 'change', () => {

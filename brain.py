@@ -545,6 +545,7 @@ class Body:
         self.beat = 'park'
         self.energy = self.accent = 0.
         self.gesture = (0., 0.)
+        self.gaze = None   # (base, head pitch, lean, time) from senses.py: where the Pi's own eyes say the person is
         self.calm = False
         self.mood = None
         self.sfx_volume = 0.
@@ -712,6 +713,20 @@ class Body:
             self.show = None
             self._stop()
 
+    def set_gaze(self, item):
+        """senses.py says where the person is. An empty request only asks whether the Pi is making sound."""
+        with self.lock:
+            busy = bool(self.show or (self.player and self.player.poll() is None))
+            if 'base' in item:
+                values = [float(item.get(k, 0)) for k in ('base', 'neck', 'lean')]
+                if not all(math.isfinite(v) for v in values) or abs(values[2]) > .5:
+                    raise ValueError('invalid gaze')
+                base = max(-BASE, min(BASE, values[0]))
+                pitch = max(TRACK_PITCH[0], min(TRACK_PITCH[1], values[1]))
+                self.gaze = (base, pitch, values[2], time.monotonic())
+            base, neck = self.position
+            return {'ok': True, 'busy': busy, 'base': base, 'neck': neck}
+
     def begin_show(self, item):
         name, token = item.get('name'), item.get('id')
         volume = item.get('volume', 0)
@@ -864,6 +879,16 @@ class Body:
                     mood = self.mood
                     sfx_volume = self.sfx_volume
                     look = self.look if now - self.look_at < 3 else ('park', 0, -0.8)
+                    gaze = self.gaze if self.gaze and now - self.gaze[3] < .4 else None
+                    if gaze and self.motion_enabled and not self.show:
+                        mac_driving = now - self.look_at < 3 and look[0] not in ('watch', 'scan', 'park', 'track')
+                        if not mac_driving:
+                            # Nobody else is directing the body: the Pi's eyes drive it, whole body.
+                            look, gesture = ('track', gaze[0], gaze[1]), (0., gaze[2])
+                        elif look[0] != 'aim':
+                            # The Mac is expressing (listening, talking, reacting): keep its gesture,
+                            # but point it where the Pi's eyes see the person.
+                            look = (look[0], gaze[0], max(NECK[0], min(NECK[1], gaze[1])))
                     if self.player and self.player.poll() is not None:
                         if self.show and self.player.returncode:
                             self.show_result = {'id': self.show['id'], 'state': 'failed'}
@@ -1096,7 +1121,7 @@ def listen(motion_enabled=True):
                     except OSError:
                         return
                 return
-            if self.path not in ('/look', '/speak', '/stop', '/macro', '/keepalive', '/show'):
+            if self.path not in ('/look', '/speak', '/stop', '/macro', '/keepalive', '/show', '/gaze'):
                 self.respond(404, {'error': 'unknown command'})
                 return
             try:
@@ -1155,6 +1180,9 @@ def listen(motion_enabled=True):
                         body.stop()
                     elif self.path == '/show':
                         self.respond(200, body.begin_show(item))
+                        return
+                    elif self.path == '/gaze':
+                        self.respond(200, body.set_gaze(item))
                         return
                     else:
                         macros.enqueue(item)

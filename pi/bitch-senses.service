@@ -1,0 +1,15 @@
+# BITCH's own senses on the Pi: the two mics and the head camera, and where to look (senses.py).
+# update.sh installs this as a user service next to bitch-brain.
+[Unit]
+Description=BITCH senses (senses.py)
+After=bitch-brain.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/senses.py
+WorkingDirectory=%h
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
