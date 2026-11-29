@@ -17,7 +17,7 @@ from picamera2 import Picamera2
 W, H = 640, 480
 FOV_X, FOV_Y = 54.0, 41.0            # OV5647 field of view, degrees
 DEG_BASE, DEG_NECK = 90.0, 45.0      # degrees per desk.py unit (base, neck)
-BASE_MAX, NECK_RANGE = 0.9, (-1.0, -0.43)
+BASE_MAX, NECK_RANGE = 0.9, (-1.45, -0.2)   # in tracking, the 'neck' value is the head's pitch
 FLIP = True                          # camera mounted upside down
 
 def _model(name):
@@ -182,10 +182,9 @@ class Tracker:
     def _aim(self, yaw, pitch):
         self.base = max(-BASE_MAX, min(BASE_MAX, yaw / DEG_BASE))
         want = pitch / DEG_NECK
+        # brain.py decides how much of the pitch comes from the neck and how much from leaning the arm.
         self.neck = max(NECK_RANGE[0], min(NECK_RANGE[1], want))
-        # The neck can't look far down on its own, so lean the whole body forward for the rest.
-        down_extra = max(0.0, NECK_RANGE[0] - want) * 0.8
-        self.lean = max(-LEAN_MAX, min(0.5, self.dist_lean + down_extra))
+        self.lean = self.dist_lean
 
 
 def main():

@@ -31,6 +31,8 @@ from actor import Actor
 PORT = 8765
 BASE = 0.9    # the Actor's full base range, about 80 degrees each way
 NECK = (-1.0, -0.43)   # -1.0 is the Actor's lowest neck: room to look down at the desk
+TRACK_ARM = -0.5       # face tracking stands up out of the rest slouch, so the body can lean either way
+TRACK_PITCH = (-1.45, -0.2)   # in tracking, 'neck' means where the head should point; the arm helps reach it
 REST = (0, -0.8, -0.8, 0)
 # Each entry sets a target at a beat onset. Offsets are relative to calibrated
 # gaze. Actor carries momentum across beats and across interruptions.
@@ -156,7 +158,8 @@ def command(item):
     base, neck = float(item.get('base', 0)), float(item.get('neck', -0.8))
     if not math.isfinite(base) or not math.isfinite(neck):
         raise ValueError('invalid motion')
-    return mode, max(-BASE, min(BASE, base)), max(NECK[0], min(NECK[1], neck))
+    low, high = TRACK_PITCH if mode == 'track' else NECK
+    return mode, max(-BASE, min(BASE, base)), max(low, min(high, neck))
 
 
 def clamp(value, limit):
@@ -391,10 +394,16 @@ class Motion:
             neck += .05 * self.lean
             tilt += .05 * self.lean
         elif mode == 'track':
-            # Following a face with the Pi's own camera: no idle gestures, just the gaze plus a lean
-            # in when the person is far and back when they're close (sent as the lean gesture).
+            # Following a face with the Pi's own camera. 'neck' arrived as the head's pitch. The arm leans
+            # forward (when the face is far, or below what the neck can reach) or back (when it's close),
+            # and the neck turns the other way by the same amount, so the eyes stay on the face while the
+            # body moves. Arm and neck are both 45 degrees per unit, and the neck rides on the arm.
             self.lean = 0.
-            arm += gesture[1]
+            down = max(0., NECK[0] + .2 - neck)            # past the neck's comfortable low point
+            delta = clamp(gesture[1] + down, .45) if gesture[1] + down > 0 else max(-.3, gesture[1])
+            delta = min(delta, Actor.HI[1] - TRACK_ARM)     # the arm can't go past straight up
+            arm = TRACK_ARM + delta
+            neck = neck + delta
             tilt += gesture[0]
         else:
             self.lean = 0.
@@ -875,7 +884,10 @@ class Body:
                     motion.step(*look, now, min(0.05, now - last), energy, accent, frame, gesture, calm, mood, sfx_volume)
                     self.wear.add(motion.wear)
                     with self.lock:
-                        self.position = (motion.desk.cur[0], motion.desk.cur[2])
+                        cur = motion.desk.cur
+                        # In tracking, report where the head points: the neck minus the arm's lean.
+                        self.position = ((cur[0], cur[2] - (cur[1] - TRACK_ARM)) if look[0] == 'track'
+                                         else (cur[0], cur[2]))
                         self.beat = motion.beat
                         self.pose = motion.desk.cur[:]
                 last = now
