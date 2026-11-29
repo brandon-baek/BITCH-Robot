@@ -16,12 +16,19 @@ W, H = 640, 480
 FOV_X, FOV_Y = 54.0, 41.0            # OV5647 field of view, degrees
 DEG_BASE, DEG_NECK = 90.0, 45.0      # degrees per desk.py unit (base, neck)
 BASE_MAX, NECK_RANGE = 0.9, (-0.88, -0.43)
-GAIN = 0.6                           # how much of the error to fix per step (lower = calmer)
+GAIN = 0.85                          # how much of the error to fix per step (lower = calmer)
 FLIP = True                          # camera mounted upside down
 
-CASCADE = next((p for p in ('/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
-                            getattr(cv2, 'data', None) and cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-                if p and os.path.exists(p)), None)
+def _model(name):
+    for folder in ('/usr/share/opencv4/haarcascades/', getattr(getattr(cv2, 'data', None), 'haarcascades', '')):
+        if folder and os.path.exists(folder + name):
+            return cv2.CascadeClassifier(folder + name)
+    return None
+
+
+FRONT = _model('haarcascade_frontalface_default.xml')
+SIDE = _model('haarcascade_profileface.xml')      # faces turned to the side
+SMALL = 2                                         # find faces on a half-size picture: about 4x faster
 
 
 FACE_AT_1M = 100        # face width in pixels about 1 m away
@@ -63,9 +70,12 @@ def main():
         cv2.imwrite(os.path.expanduser('~/eyes.jpg'), frame)
         print('Saved ~/eyes.jpg')
         return
-    if CASCADE is None:
+    if FRONT is None:
         sys.exit('Face model not found. Run: sudo apt install -y opencv-data')
-    faces_model = cv2.CascadeClassifier(CASCADE)
+    try:   # short exposures, so a moving face isn't a blur (picture gets a little grainier in a dark room)
+        cam.set_controls({'AeExposureMode': 1})
+    except Exception:
+        pass
     base, neck, lean, last_face = 0.0, -0.6, 0.0, 0.0
     if mode == 'follow':
         base, neck = look(base, neck)
@@ -76,13 +86,18 @@ def main():
             frame = cam.capture_array()
             if FLIP:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
-            gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-            faces = faces_model.detectMultiScale(gray, 1.2, 5, minSize=(40, 40))
+            gray = cv2.equalizeHist(cv2.cvtColor(cv2.resize(frame, (W // SMALL, H // SMALL)), cv2.COLOR_BGR2GRAY))
+            faces = list(FRONT.detectMultiScale(gray, 1.15, 4, minSize=(20, 20)))
+            if not faces and SIDE is not None:        # turned away? try a face in profile, both ways
+                faces = list(SIDE.detectMultiScale(gray, 1.15, 4, minSize=(20, 20)))
+                flipped = SIDE.detectMultiScale(cv2.flip(gray, 1), 1.15, 4, minSize=(20, 20))
+                faces += [(gray.shape[1] - x - w, y, w, h) for x, y, w, h in flipped]
+            faces = [tuple(int(v) * SMALL for v in f) for f in faces]
             if len(faces) == 0:
                 if seen:
-                    print('  no face')
+                    print('  lost the face (holding the gaze)')
                 seen = 0
-                if mode == 'follow' and time.time() - last_face < 4:
+                if mode == 'follow' and time.time() - last_face < 6:
                     look(base, neck, lean)          # hold the gaze for a moment instead of giving up
                 continue
             last_face = time.time()
