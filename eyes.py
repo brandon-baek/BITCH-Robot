@@ -130,35 +130,40 @@ def look(base, neck, lean=0.0):
 class Tracker:
     """Keeps the face's direction in the room (not just in the picture), with a velocity, so BITCH
     aims a little ahead of a moving face and keeps going the same way for a moment when it loses it."""
-    LEAD = 0.25          # aim this many seconds ahead (covers camera and motor delay)
+    LEAD = 0.12          # aim this many seconds ahead (covers camera delay); small, or it swings
     COAST = 1.2          # after losing the face, keep following its motion this long
     HOLD = 6.0           # then hold the gaze this long before giving up
 
     def __init__(self):
         self.base, self.neck, self.lean = 0.0, -0.6, 0.0
-        self.body = [0.0, self.neck * DEG_NECK]      # where the head really points (lags the command)
+        self.body = [0.0, self.neck * DEG_NECK]      # where the head really points, as brain.py reports it
         self.yaw = self.pitch = None                 # face direction in the room, degrees
         self.vyaw = self.vpitch = 0.0
         self.t = self.seen_at = 0.0
         self.dist_lean = 0.0
 
+    def moved_to(self, base, neck):
+        """brain.py's answer to each look: where the servos actually are right now."""
+        self.body = [base * DEG_BASE, neck * DEG_NECK]
+
     def _body(self, now):
-        dt = min(0.3, now - self.t) if self.t else 0.0
-        k = 1 - math.exp(-dt / 0.22)                 # the motors catch up in about a fifth of a second
-        self.body[0] += (self.base * DEG_BASE - self.body[0]) * k
-        self.body[1] += (self.neck * DEG_NECK - self.body[1]) * k
-        return dt
+        return min(0.3, now - self.t) if self.t else 0.0
 
     def saw(self, now, ax, ay, width):
         dt = self._body(now)
         yaw, pitch = self.body[0] - ax, self.body[1] - ay     # base +left, neck +up
         if self.yaw is not None and 0 < dt < 0.5:
             vy, vp = (yaw - self.yaw) / dt, (pitch - self.pitch) / dt
-            self.vyaw += (max(-150, min(150, vy)) - self.vyaw) * 0.35
-            self.vpitch += (max(-100, min(100, vp)) - self.vpitch) * 0.35
+            self.vyaw += (max(-90, min(90, vy)) - self.vyaw) * 0.2
+            self.vpitch += (max(-60, min(60, vp)) - self.vpitch) * 0.2
         self.yaw, self.pitch, self.t, self.seen_at = yaw, pitch, now, now
         self.dist_lean += (lean_for(width) - self.dist_lean) * 0.2
-        self._aim(yaw + self.vyaw * self.LEAD, pitch + self.vpitch * self.LEAD)
+        # Only lead a face that is clearly moving; a still face gets no prediction at all.
+        lead_y = self.vyaw * self.LEAD if abs(self.vyaw) > 20 else 0.0
+        lead_p = self.vpitch * self.LEAD if abs(self.vpitch) > 20 else 0.0
+        if abs(ax) < 3 and abs(ay) < 3 and not (lead_y or lead_p):
+            return                                    # close enough: stay put instead of hunting
+        self._aim(yaw + lead_y, pitch + lead_p)
 
     def lost(self, now):
         """Returns True while it should keep moving or holding."""
@@ -169,8 +174,8 @@ class Tracker:
         if now - self.seen_at < self.COAST:            # keep going the way the face was moving, slowing down
             self.yaw += self.vyaw * dt
             self.pitch += self.vpitch * dt
-            self.vyaw *= 0.9
-            self.vpitch *= 0.9
+            self.vyaw *= 0.8
+            self.vpitch *= 0.8
             self._aim(self.yaw, self.pitch)
         return True
 
@@ -205,7 +210,7 @@ def main():
         pass
     track = Tracker()
     if mode == 'follow':
-        look(track.base, track.neck)
+        track.moved_to(*look(track.base, track.neck))
     server = ThreadingHTTPServer(('0.0.0.0', 8090), Live)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print('Looking for faces. Live view: http://raspberrypi.local:8090   Ctrl+C to stop.')
@@ -224,7 +229,7 @@ def main():
                     print('  lost the face: following where it was heading')
                 seen = 0
                 if mode == 'follow' and track.lost(now):
-                    look(track.base, track.neck, track.lean)
+                    track.moved_to(*look(track.base, track.neck, track.lean))
                 continue
             chosen = max(faces, key=lambda f: f[2] * f[3])        # the closest face
             publish(frame, faces, chosen)
@@ -236,7 +241,7 @@ def main():
             print(f'face {side:12s}  {ax:+5.1f}° across  {ay:+5.1f}° down   moving {track.vyaw:+4.0f}°/s')
             if mode == 'follow':
                 track.saw(now, ax, ay, w)
-                look(track.base, track.neck, track.lean)
+                track.moved_to(*look(track.base, track.neck, track.lean))
     except KeyboardInterrupt:
         pass
     finally:
